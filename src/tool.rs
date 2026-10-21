@@ -89,7 +89,6 @@ fn probe_source_file(
     // Close the file handle *now*, otherwise the compiler may fail to open it on Windows
     // (#1082). The file stays on disk and its path remains valid until `tmp` is dropped.
     tmp_file.flush()?;
-    tmp_file.sync_data()?;
     drop(tmp_file);
     Ok(tmp)
 }
