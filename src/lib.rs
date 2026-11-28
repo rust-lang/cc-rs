@@ -516,6 +516,14 @@ struct CompilerFlag {
     host: Option<Arc<str>>,
     cpp: bool,
     cuda: bool,
+    /// Whether `compiler` is the nvcc that cc found itself (`Tool::cuda`),
+    /// which the probe finds the same way and gives the flag after
+    /// `-Xcompiler`.
+    found_nvcc: bool,
+    /// A CUDA probe finds the host compiler of nvcc and its `-ccbin` with
+    /// these.
+    ccbin: bool,
+    prefer_clang_cl_over_msvc: bool,
     /// The `Build`'s snapshot of the inherited environment, shared rather than
     /// copied. The probe runs in this and `explicit`, so the key and the
     /// probe's environment can't differ.
@@ -948,6 +956,10 @@ impl Build {
     /// Add an arbitrary flag to the invocation of the compiler if it supports it
     ///
     /// The flag keeps its place among the flags added with [`Build::flag`].
+    ///
+    /// On a CUDA build (see [`Build::cuda`]) where cc finds nvcc itself, the
+    /// flag is for the host compiler: nvcc gets it after `-Xcompiler`, and it
+    /// is checked that way.
     ///
     /// # Example
     ///
@@ -1962,9 +1974,17 @@ impl Build {
     /// It may return error if it's unable to run the compiler with a test file
     /// (e.g. the compiler is missing or a write to the `out_dir` failed).
     ///
+    /// On a CUDA build (see [`Build::cuda`]) where cc finds nvcc itself, this
+    /// checks a flag for the host compiler: nvcc gets it after `-Xcompiler`, as
+    /// with [`Build::flag_if_supported`]. [`Build::flag`] passes a flag to nvcc
+    /// as it is, so add a flag checked here with
+    /// `.flag("-Xcompiler").flag(flag)` or with `flag_if_supported`.
+    ///
     /// Note: Once computed, the result of this call is cached, and the cache
     /// is shared with clones of this `Build`. It is reused for the same
-    /// compiler, flag, target, host, language and environment.
+    /// compiler, flag, target, host, language, environment, [`Build::ccbin`]
+    /// and [`Build::prefer_clang_cl_over_msvc`]. An nvcc set with
+    /// [`Build::compiler`] doesn't share answers with one that cc finds.
     pub fn is_flag_supported(&self, flag: impl AsRef<OsStr>) -> Result<bool, Error> {
         self.is_flag_supported_inner(
             flag.as_ref(),
@@ -2058,6 +2078,9 @@ impl Build {
             host: self.host.clone(),
             cpp: self.cpp,
             cuda: self.cuda,
+            found_nvcc: tool.cuda,
+            ccbin: self.ccbin,
+            prefer_clang_cl_over_msvc: self.prefer_clang_cl_over_msvc,
             inherited: self.env.inherited().clone(),
             explicit: self.env.explicit.clone().into_boxed_slice(),
         }
@@ -2098,14 +2121,24 @@ impl Build {
 
         let mut compiler = {
             let mut cfg = Build::new();
+            if tool.cuda {
+                // cc found nvcc and gave it the family and `-ccbin` of the host
+                // compiler it found, so the probe finds both the same way. A
+                // flag that passes the check goes to nvcc after `-Xcompiler`
+                // (`push_cc_arg`), so it is checked that way.
+                cfg.flag("-Xcompiler");
+            } else {
+                cfg.compiler(tool.path());
+            }
             cfg.flag(flag)
-                .compiler(tool.path())
                 .cargo_metadata(self.cargo_output.metadata)
                 .cargo_warnings(self.cargo_output.warnings)
                 .opt_level(0)
                 .debug(false)
                 .cpp(self.cpp)
                 .cuda(self.cuda)
+                .ccbin(self.ccbin)
+                .prefer_clang_cl_over_msvc(self.prefer_clang_cl_over_msvc)
                 .out_dir(&*probe.dir)
                 .inherit_rustflags(false)
                 .inherit_trim_paths(false)
@@ -2133,11 +2166,19 @@ impl Build {
             }
             cfg.try_get_compiler()?
         };
+        debug_assert_eq!(
+            (compiler.path(), compiler.cuda),
+            (tool.path(), tool.cuda),
+            "the probe must run the compiler it checks"
+        );
+        // Like a probe given its compiler, one that finds nvcc runs it without
+        // the compiler cache from `RUSTC_WRAPPER`.
+        compiler.cc_wrapper_path = None;
 
         // Clang uses stderr for verbose output, which yields a false positive
         // result if the CFLAGS/CXXFLAGS include -v to aid in debugging.
         if compiler.family.verbose_stderr() {
-            compiler.remove_arg("-v".into());
+            compiler.remove_arg(OsStr::new("-v"));
         }
         if compiler.is_like_clang() {
             // Avoid reporting that the arg is unsupported just because the

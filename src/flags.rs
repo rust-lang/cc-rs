@@ -319,7 +319,7 @@ impl RustcCodegenFlags {
                 .is_flag_supported_inner(OsStr::new(&*flag), tool, target, flag_support_key)
                 .unwrap_or(false)
             {
-                tool.args.push(flag.into_owned().into());
+                tool.push_cc_arg(flag.into_owned().into());
             } else {
                 build.cargo_output.print_warning(&format!(
                     "Inherited flag {flag:?} is not supported by the currently used CC"

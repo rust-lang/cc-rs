@@ -37,6 +37,44 @@ fn inherits_rustflags() {
 }
 
 #[test]
+fn cuda_inherits_rustflags_through_xcompiler() {
+    // nvcc takes only its own options, so it gets the inherited flags after
+    // `-Xcompiler`, and the checks for them pass them that way too.
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "c++");
+    test.env
+        .set("CARGO_ENCODED_RUSTFLAGS", "-Cforce-frame-pointers=true");
+    test.gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .cudart("none")
+        // Like nvcc, the shim rejects a host compiler flag given to it
+        // directly.
+        .env(
+            "CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER",
+            "-ffunction-sections",
+        )
+        .file("foo.cu")
+        .try_compile("foo")
+        .unwrap();
+    let compile = test.cmd_for_source("foo.cu");
+    for flag in ["-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer"] {
+        assert!(
+            compile
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-Xcompiler", flag]),
+            "{flag}: {:?}",
+            compile.args
+        );
+    }
+}
+
+#[test]
 fn inherits_target_features() {
     let mut test = Test::gnu();
     test.env.set(

@@ -84,6 +84,13 @@ fn main() {
         if nvcc.is_ok() {
             let mut cuda = cc::Build::new();
             cuda.cuda(true).cudart("static").file("src/cuda.cu");
+            // The check passes the flag to the host compiler with
+            // `-Xcompiler`, so it tells a flag the host compiler takes from
+            // one it rejects.
+            assert!(cuda.is_flag_supported("-Wall").unwrap());
+            assert!(!cuda
+                .is_flag_supported("-Wfoo-bar-this-flag-does-not-exist")
+                .unwrap());
             if target.contains("-linux-gnu") {
                 // `baz` links stdc++ statically above, and rustc rejects a second
                 // mention of it once one has link modifiers.
