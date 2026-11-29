@@ -2948,8 +2948,9 @@ impl Build {
             }
         }
 
-        // Add cc flags inherited from matching rustc flags.
-        if self.inherit_rustflags {
+        // Add cc flags inherited from matching rustc flags. Cargo's RUSTFLAGS are for
+        // its own target, so they're left out when compiling for another one.
+        if self.inherit_rustflags && self.is_cargo_target() {
             self.add_inherited_rustflags(&mut cmd, &target, &mut flag_support_key)?;
         }
 
@@ -3654,10 +3655,10 @@ impl Build {
         Ok(())
     }
 
-    /// The CPU named by `-Ctarget-cpu`, if cc-rs [inherits rustflags](Build::inherit_rustflags)
-    /// and rustc is given one.
+    /// The CPU named by `-Ctarget-cpu`, if cc-rs [inherits rustflags](Build::inherit_rustflags),
+    /// compiles for Cargo's target, and rustc is given one.
     fn rustc_target_cpu(&self) -> Option<&str> {
-        if !self.inherit_rustflags {
+        if !self.inherit_rustflags || !self.is_cargo_target() {
             return None;
         }
         // Flags that don't parse are left for `add_inherited_rustflags` to report.
@@ -4289,6 +4290,10 @@ impl Build {
     /// Not for CUDA: nvcc gets no `-flto=thin`, so a Clang found then would
     /// only change nvcc's host compiler.
     fn prefer_clang(&self) -> bool {
+        // Cargo's RUSTFLAGS are for its own target.
+        if !self.is_cargo_target() {
+            return false;
+        }
         // Flags that don't parse are left for rustc and
         // `add_inherited_rustflags` to report.
         !self.cuda

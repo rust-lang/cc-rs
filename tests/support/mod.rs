@@ -217,15 +217,22 @@ impl Test {
         }
     }
 
-    fn build(&self) -> cc::Build {
-        let mut cfg = cc::Build::new();
-        let target = if self.msvc || self.msvc_autodetect {
+    /// The target and host the builds of this test are made for. `TARGET` in
+    /// [`Test::env`] is left unset, so to cc they are not Cargo's target unless
+    /// a test sets it.
+    pub fn target(&self) -> &'static str {
+        if self.msvc || self.msvc_autodetect {
             "x86_64-pc-windows-msvc"
         } else if cfg!(target_os = "macos") {
             "x86_64-apple-darwin"
         } else {
             "x86_64-unknown-linux-gnu"
-        };
+        }
+    }
+
+    fn build(&self) -> cc::Build {
+        let mut cfg = cc::Build::new();
+        let target = self.target();
 
         cfg.target(target)
             .host(target)
