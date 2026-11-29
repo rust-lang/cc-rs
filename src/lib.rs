@@ -4290,8 +4290,9 @@ impl Build {
     /// Not for CUDA: nvcc gets no `-flto=thin`, so a Clang found then would
     /// only change nvcc's host compiler.
     fn prefer_clang(&self) -> bool {
-        // Cargo's RUSTFLAGS are for its own target.
-        if !self.is_cargo_target() {
+        // Cargo's RUSTFLAGS are for its own target. Without `inherit_rustflags`
+        // there's no `-flto=thin` either, so clang wouldn't take part in LTO.
+        if !self.inherit_rustflags || !self.is_cargo_target() {
             return false;
         }
         // Flags that don't parse are left for rustc and

@@ -397,3 +397,19 @@ fn rustflags_are_not_inherited_for_another_target() {
         // The other target's `-Ctarget-cpu` doesn't lift the pin.
         .must_have("-march=x86-64");
 }
+
+#[test]
+fn linker_plugin_lto_without_inherit_rustflags_does_not_prefer_clang() {
+    let mut test = cargo_target(Test::gnu());
+    test.shim("clang");
+    test.env.set("PATH", test.td.path());
+    test.env
+        .set("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto");
+    test.gcc()
+        .inherit_rustflags(false)
+        .file("foo.c")
+        .compile("foo");
+    test.cmd_for_source("foo.c")
+        .must_run("cc")
+        .must_not_have("-flto=thin");
+}
