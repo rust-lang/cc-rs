@@ -214,6 +214,44 @@ fn enabled_linker_plugin_lto_preserves_clang_lto() {
     }
 }
 
+/// With nvcc the host compiler's objects stay native code, since nvcc's
+/// `--device-link` step may not take LLVM bitcode. Other inherited flags still
+/// reach the compile.
+#[test]
+fn linker_plugin_lto_does_not_enable_clang_lto_with_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    for cuda in [false, true] {
+        let mut test = Test::clang();
+        test.shim("nvcc");
+        test.env.set("NVCC", test.td.path().join("nvcc"));
+        test.env.set("CXX", "clang++");
+        test.env.set(
+            "CARGO_ENCODED_RUSTFLAGS",
+            "-Clinker-plugin-lto\u{1f}-Cforce-frame-pointers=true",
+        );
+        test.gcc()
+            .target(target)
+            .host(target)
+            .cpp(true)
+            .cuda(cuda)
+            .cudart("none")
+            .file("foo.cu")
+            .compile("foo");
+        let compile = test.cmd_for_source("foo.cu");
+        compile
+            .must_run(if cuda { "nvcc" } else { "clang++" })
+            // Only a Clang gets `--target`, so the host compiler's family is
+            // Clang in both builds.
+            .must_have("--target=x86_64-unknown-linux-gnu")
+            .must_have("-fno-omit-frame-pointer");
+        if cuda {
+            compile.must_not_have("-flto=thin");
+        } else {
+            compile.must_have("-flto=thin");
+        }
+    }
+}
+
 #[test]
 fn linker_plugin_lto_prefers_clang() {
     for (flags, program) in [
