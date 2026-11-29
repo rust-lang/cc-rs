@@ -433,6 +433,216 @@ fn cuda_takes_family_from_host_compiler() {
     }
 }
 
+/// Each argument of an nvcc command other than `-Xcompiler`, and whether it
+/// comes after `-Xcompiler`, which passes it on to the host compiler. A
+/// `-Xcompiler` that passes on another `-Xcompiler` or nothing is listed too.
+fn nvcc_args(args: &[String]) -> Vec<(&str, bool)> {
+    let mut nvcc_args = Vec::new();
+    let mut for_host = false;
+    for arg in args {
+        if arg == "-Xcompiler" && !for_host {
+            for_host = true;
+        } else {
+            nvcc_args.push((arg.as_str(), for_host));
+            for_host = false;
+        }
+    }
+    if for_host {
+        nvcc_args.push(("-Xcompiler", false));
+    }
+    nvcc_args
+}
+
+/// A CUDA flag check runs nvcc the way the compile does: with the same
+/// `-ccbin`, and with the host compiler's flags after `-Xcompiler`, the flag
+/// it checks included.
+#[test]
+fn cuda_flag_check_runs_nvcc_like_the_compile() {
+    for (target, host, archiver, host_default) in [
+        (
+            "x86_64-unknown-linux-gnu",
+            "c++",
+            "ar",
+            "-ffunction-sections",
+        ),
+        ("x86_64-pc-windows-msvc", "cl", "lib.exe", "-nologo"),
+    ] {
+        for ccbin in [true, false] {
+            for supported in [true, false] {
+                let mut test = Test::gnu();
+                test.shim("nvcc").shim("cl").shim("lib.exe");
+                test.env.set("NVCC", test.td.path().join("nvcc"));
+                test.env.set("CXX", host);
+                test.collect_flag_supported_probes();
+                let mut build = test.gcc();
+                build
+                    .target(target)
+                    .host(target)
+                    .cuda(true)
+                    .cudart("none")
+                    .ccbin(ccbin)
+                    .archiver(test.td.path().join(archiver))
+                    // Like nvcc, the shim rejects a host compiler flag given
+                    // to it directly.
+                    .env("CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER", "-Wchecked")
+                    .flag_if_supported("-Wchecked")
+                    .file("foo.cu");
+                if !supported {
+                    build.env("CC_SHIM_FAIL_IF_ARG", "-Wchecked");
+                }
+                build.try_compile("foo").unwrap();
+
+                let check = test.get_flag_supported_probes(0);
+                check.must_run("nvcc");
+                let compile = test.cmd_for_source("foo.cu");
+                let ccbin_arg = format!("-ccbin={host}");
+                assert_eq!(check.has(ccbin_arg.as_ref()), ccbin, "{:?}", check.args);
+                assert_eq!(compile.has(ccbin_arg.as_ref()), ccbin, "{:?}", compile.args);
+
+                let check_args = nvcc_args(&check.args);
+                let compile_args = nvcc_args(&compile.args);
+                assert!(check_args.contains(&("-Wchecked", true)), "{check_args:?}");
+                assert_eq!(compile_args.contains(&("-Wchecked", true)), supported);
+                for args in [&check_args, &compile_args] {
+                    assert!(args.contains(&(host_default, true)), "{args:?}");
+                }
+                // Each other flag that both pass goes to nvcc the same way.
+                for check_arg in check_args.iter().filter(|(arg, _)| *arg != "-Wchecked") {
+                    if let Some(compile_arg) = compile_args.iter().find(|arg| arg.0 == check_arg.0)
+                    {
+                        assert_eq!(check_arg, compile_arg, "{target}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// For a Clang host the check leaves out a `-v` from `CXXFLAGS`, since Clang's
+/// verbose output on stderr would fail it. On a CUDA build the `-Xcompiler`
+/// before it has to go too, or it would take the next argument.
+#[test]
+fn cuda_flag_check_drops_verbose_flag_with_its_xcompiler() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc").shim("clang++");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "clang++");
+    test.env.set("CXXFLAGS", "-DBEFORE -v -DAFTER -v");
+    test.collect_flag_supported_probes();
+    let supported = test
+        .gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .is_flag_supported("-Wchecked")
+        .unwrap();
+    assert!(supported);
+
+    let check = test.get_flag_supported_probes(0);
+    check.must_run("nvcc").must_not_have("-v");
+    // Every `-Xcompiler` still passes on the argument it came with.
+    let check_args = nvcc_args(&check.args);
+    assert!(
+        !check_args.iter().any(|(arg, _)| *arg == "-Xcompiler"),
+        "{check_args:?}"
+    );
+    assert!(
+        check_args.windows(5).any(|args| args
+            == [
+                ("-Wchecked", true),
+                ("-DBEFORE", true),
+                ("-DAFTER", true),
+                ("-Wno-unused-command-line-argument", true),
+                ("-o", false),
+            ]),
+        "{check_args:?}"
+    );
+}
+
+/// `ccbin` and `prefer_clang_cl_over_msvc` change the host compiler a CUDA
+/// flag check runs, so clones that differ in them don't share an answer.
+#[test]
+fn cuda_flag_check_cache_key_has_host_compiler_options() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "c++");
+    let mut with_ccbin = test.gcc();
+    with_ccbin
+        .target(target)
+        .host(target)
+        .cuda(true)
+        // The check only passes without `-ccbin`.
+        .env("CC_SHIM_FAIL_IF_ARG", "-ccbin=c++");
+    let mut without_ccbin = with_ccbin.clone();
+    without_ccbin.ccbin(false);
+    assert!(!with_ccbin.is_flag_supported("-Wchecked").unwrap());
+    assert!(without_ccbin.is_flag_supported("-Wchecked").unwrap());
+    drop(test);
+
+    // cc finds the host compiler, as `CXX` isn't set. A Windows host finds
+    // `cl.exe` in Visual Studio, other hosts the one in `VCINSTALLDIR`, and
+    // preferring clang-cl gives another host compiler on both.
+    #[cfg(windows)]
+    let mut test = Test::msvc_autodetect();
+    #[cfg(not(windows))]
+    let (mut test, _) = msvc_prefer_clang_cl_env::test_with_cl_exe();
+    test.shim("nvcc").shim("c++");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.collect_flag_supported_probes();
+    let mut cl = test.gcc();
+    cl.cuda(true).cargo_warnings(false);
+    let mut clang_cl = cl.clone();
+    clang_cl.prefer_clang_cl_over_msvc(true);
+    assert!(cl.is_flag_supported("-Wchecked").unwrap());
+    assert!(clang_cl.is_flag_supported("-Wchecked").unwrap());
+    let ccbin = |i| {
+        let check = test.get_flag_supported_probes(i);
+        let ccbin = check
+            .args
+            .into_iter()
+            .find(|arg| arg.starts_with("-ccbin="));
+        ccbin.unwrap()
+    };
+    assert_ne!(ccbin(0), ccbin(1));
+}
+
+/// A CUDA build that finds nvcc checks a flag for the host compiler, and one
+/// given the same nvcc with `Build::compiler` checks it for nvcc, so the two
+/// don't share an answer, whichever checks first.
+#[test]
+fn cuda_flag_check_cache_key_has_found_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    for found_first in [true, false] {
+        let mut test = Test::gnu();
+        test.shim("nvcc");
+        let nvcc = test.td.path().join("nvcc");
+        test.env.set("NVCC", &nvcc);
+        test.env.set("CXX", "c++");
+        let mut found = test.gcc();
+        found
+            .target(target)
+            .host(target)
+            .cuda(true)
+            .cargo_warnings(false)
+            // Like nvcc, the shim rejects a host compiler flag given to it
+            // directly.
+            .env("CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER", "-Wchecked");
+        let mut given = found.clone();
+        given.compiler(&nvcc);
+        let supported = |build: &cc::Build| build.is_flag_supported("-Wchecked").unwrap();
+        if found_first {
+            assert!(supported(&found));
+            assert!(!supported(&given));
+        } else {
+            assert!(!supported(&given));
+            assert!(supported(&found));
+        }
+    }
+}
+
 #[test]
 fn gnu_aarch64_none_no_pic() {
     for target in &["aarch64-unknown-none-softfloat", "aarch64-unknown-none"] {

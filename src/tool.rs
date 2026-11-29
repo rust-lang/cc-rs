@@ -139,7 +139,6 @@ pub struct Tool {
     pub(crate) inherited_env: EnvSnapshot,
     pub(crate) family: ToolFamily,
     pub(crate) cuda: bool,
-    pub(crate) removed_args: Vec<OsString>,
     pub(crate) has_internal_target_arg: bool,
 }
 
@@ -198,7 +197,6 @@ impl Tool {
             inherited_env,
             family,
             cuda: false,
-            removed_args: Vec::new(),
             has_internal_target_arg: false,
         }
     }
@@ -396,7 +394,6 @@ impl Tool {
             inherited_env: env.inherited().clone(),
             family,
             cuda: false,
-            removed_args: Vec::new(),
             has_internal_target_arg: false,
         }
     }
@@ -443,9 +440,16 @@ impl Tool {
         Ok(uses_libcxx)
     }
 
-    /// Add an argument to be stripped from the final command arguments.
-    pub(crate) fn remove_arg(&mut self, flag: OsString) {
-        self.removed_args.push(flag);
+    /// Remove every `flag` from the arguments, and for nvcc the `-Xcompiler`
+    /// that passes it on, which would take the next argument instead.
+    pub(crate) fn remove_arg(&mut self, flag: &OsStr) {
+        while let Some(i) = self.args.iter().position(|arg| arg == flag) {
+            let start = match i.checked_sub(1) {
+                Some(prev) if self.cuda && self.args[prev] == "-Xcompiler" => prev,
+                _ => i,
+            };
+            self.args.drain(start..=i);
+        }
     }
 
     /// Push an "exotic" flag to the end of the compiler's arguments list.
@@ -560,7 +564,7 @@ impl Tool {
         self.inherited_env.apply(&mut cmd);
         cmd.args(&self.cc_wrapper_args);
 
-        cmd.args(args.filter(|a| !self.removed_args.iter().any(|r| r.as_os_str() == *a)));
+        cmd.args(args);
 
         for (k, v) in self.env.iter() {
             cmd.env(k, v);

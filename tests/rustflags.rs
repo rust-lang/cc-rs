@@ -37,6 +37,44 @@ fn inherits_rustflags() {
 }
 
 #[test]
+fn cuda_inherits_rustflags_through_xcompiler() {
+    // nvcc takes only its own options, so it gets the inherited flags after
+    // `-Xcompiler`, and the checks for them pass them that way too.
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "c++");
+    test.env
+        .set("CARGO_ENCODED_RUSTFLAGS", "-Cforce-frame-pointers=true");
+    test.gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .cudart("none")
+        // Like nvcc, the shim rejects a host compiler flag given to it
+        // directly.
+        .env(
+            "CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER",
+            "-ffunction-sections",
+        )
+        .file("foo.cu")
+        .try_compile("foo")
+        .unwrap();
+    let compile = test.cmd_for_source("foo.cu");
+    for flag in ["-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer"] {
+        assert!(
+            compile
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-Xcompiler", flag]),
+            "{flag}: {:?}",
+            compile.args
+        );
+    }
+}
+
+#[test]
 fn inherits_target_features() {
     let mut test = Test::gnu();
     test.env.set(
@@ -173,6 +211,44 @@ fn enabled_linker_plugin_lto_preserves_clang_lto() {
         test.env.set("CARGO_ENCODED_RUSTFLAGS", flags);
         test.gcc().file("foo.c").compile("foo");
         test.cmd_for_source("foo.c").must_have("-flto=thin");
+    }
+}
+
+/// With nvcc the host compiler's objects stay native code, since nvcc's
+/// `--device-link` step may not take LLVM bitcode. Other inherited flags still
+/// reach the compile.
+#[test]
+fn linker_plugin_lto_does_not_enable_clang_lto_with_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    for cuda in [false, true] {
+        let mut test = Test::clang();
+        test.shim("nvcc");
+        test.env.set("NVCC", test.td.path().join("nvcc"));
+        test.env.set("CXX", "clang++");
+        test.env.set(
+            "CARGO_ENCODED_RUSTFLAGS",
+            "-Clinker-plugin-lto\u{1f}-Cforce-frame-pointers=true",
+        );
+        test.gcc()
+            .target(target)
+            .host(target)
+            .cpp(true)
+            .cuda(cuda)
+            .cudart("none")
+            .file("foo.cu")
+            .compile("foo");
+        let compile = test.cmd_for_source("foo.cu");
+        compile
+            .must_run(if cuda { "nvcc" } else { "clang++" })
+            // Only a Clang gets `--target`, so the host compiler's family is
+            // Clang in both builds.
+            .must_have("--target=x86_64-unknown-linux-gnu")
+            .must_have("-fno-omit-frame-pointer");
+        if cuda {
+            compile.must_not_have("-flto=thin");
+        } else {
+            compile.must_have("-flto=thin");
+        }
     }
 }
 

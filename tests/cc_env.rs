@@ -163,6 +163,47 @@ fn rustc_wrapper_applies_to_default_compiler_and_nvcc() {
     }
 }
 
+/// The compile runs nvcc through the compiler cache from `RUSTC_WRAPPER`, and
+/// a flag check runs nvcc without it, like every flag check.
+#[test]
+fn rustc_wrapper_skips_cuda_flag_check() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc").shim("sccache");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "c++");
+    test.env.set("RUSTC_WRAPPER", "sccache");
+    test.collect_flag_supported_probes();
+    test.gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .cudart("none")
+        // Like nvcc, the shim rejects a host compiler flag given to it
+        // directly.
+        .env("CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER", "-Wchecked")
+        .flag_if_supported("-Wchecked")
+        .file("foo.cu")
+        .try_compile("foo")
+        .unwrap();
+
+    test.get_flag_supported_probes(0).must_run("nvcc");
+    let compile = test.cmd_for_source("foo.cu");
+    compile.must_run("sccache");
+    assert_eq!(
+        compile.args[0],
+        test.td.path().join("nvcc").to_str().unwrap()
+    );
+    assert!(
+        compile
+            .args
+            .windows(2)
+            .any(|pair| pair == ["-Xcompiler", "-Wchecked"]),
+        "{:?}",
+        compile.args
+    );
+}
+
 #[test]
 fn cc_wrapper_wins_over_rustc_wrapper() {
     let mut test = Test::gnu();
