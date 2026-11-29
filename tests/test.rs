@@ -798,6 +798,32 @@ fn flag_if_supported_without_out_dir() {
         .must_have("-c");
 }
 
+/// Without `OUT_DIR`, the probe's object is a tempfile. `cl.exe` adds `.obj`
+/// to an output path without an extension, which would leave the object
+/// behind when the tempfile is removed, so the path must have one.
+#[test]
+fn msvc_flag_if_supported_without_out_dir_object_has_extension() {
+    let mut test = Test::msvc();
+    test.env.remove("OUT_DIR");
+    test.collect_flag_supported_probes();
+
+    test.gcc_without_out_dir()
+        .flag_if_supported("-W4")
+        .try_get_compiler()
+        .unwrap();
+
+    let probe = test.get_flag_supported_probes(0);
+    let fo = probe
+        .args
+        .iter()
+        .find(|arg| arg.starts_with("-Fo"))
+        .unwrap_or_else(|| panic!("no -Fo in {:?}", probe.args));
+    assert!(
+        std::path::Path::new(&fo[3..]).extension().is_some(),
+        "the probe object needs an extension: {fo:?}"
+    );
+}
+
 /// cc's own probing invocations run in the environment `Build::env` sets up,
 /// and record only the class of probe a test asks for by name.
 /// <https://github.com/rust-lang/cc-rs/issues/1859>
