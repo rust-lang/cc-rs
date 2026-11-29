@@ -52,7 +52,10 @@ fn dwarf_version_with_debug_info() {
     let mut test = Test::gnu();
     test.env.set("CARGO_ENCODED_RUSTFLAGS", "-Cdwarf-version=5");
     test.gcc().debug(true).file("foo.c").compile("foo");
-    test.cmd(0).must_have("-gdwarf-5");
+    // Replaces the target's default version instead of following it.
+    test.cmd(0)
+        .must_have("-gdwarf-5")
+        .must_not_have("-gdwarf-4");
 }
 
 #[test]
