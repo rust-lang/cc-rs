@@ -4271,13 +4271,16 @@ impl Build {
 
     /// Whether to look for `clang` (or `clang++`) first when no compiler is
     /// set, so that C and C++ code can take part in rustc's linker-plugin LTO.
+    /// Not for CUDA: nvcc gets no `-flto=thin`, so a Clang found then would
+    /// only change nvcc's host compiler.
     fn prefer_clang(&self) -> bool {
         // Flags that don't parse are left for rustc and
         // `add_inherited_rustflags` to report.
-        matches!(
-            self.env.inherited().rustc_codegen_flags(),
-            Ok(Some(flags)) if flags.linker_plugin_lto()
-        )
+        !self.cuda
+            && matches!(
+                self.env.inherited().rustc_codegen_flags(),
+                Ok(Some(flags)) if flags.linker_plugin_lto()
+            )
     }
 
     fn get_base_compiler(&self) -> Result<Tool, Error> {
