@@ -2607,7 +2607,8 @@ impl Build {
         // Every object is compiled with the same compiler and flags, so work
         // them out once.
         let compiler = self.try_get_compiler()?;
-        let supports_codeview = compiler.is_like_clang_cl();
+        let supports_codeview = compiler.is_like_clang_cl()
+            || (compiler.is_like_clang() && self.get_target()?.os == "windows");
         // Likewise for the assembler of `.asm` files, once the first one needs it.
         let mut msvc_asm_tool = None;
         let reproducible_codeview = supports_codeview
@@ -2715,8 +2716,13 @@ impl Build {
 
             cmd.arg("-Xclang");
             cmd.arg(name_flag);
-            cmd.arg("/clang:-gno-codeview-command-line");
-            cmd.arg("/clang:-fdebug-compilation-dir=.");
+            if compiler.is_like_clang_cl() {
+                cmd.arg("/clang:-gno-codeview-command-line");
+                cmd.arg("/clang:-fdebug-compilation-dir=.");
+            } else {
+                cmd.arg("-gno-codeview-command-line");
+                cmd.arg("-fdebug-compilation-dir=.");
+            }
         }
 
         // armasm and armasm64 don't require -c option

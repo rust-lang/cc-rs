@@ -5356,6 +5356,27 @@ fn create_archive_and_emit_link_directives_match_compile() {
 }
 
 #[test]
+fn reproducible_codeview_plain_clang() {
+    let test = Test::msvc();
+    test.shim("clang.exe");
+
+    test.gcc()
+        .target("aarch64-pc-windows-msvc")
+        .compiler(test.td.path().join("clang.exe"))
+        .reproducible_codeview(true)
+        .file("foo.c")
+        .compile("foo");
+
+    let cmd = test.cmd(0);
+    cmd.must_have("-gno-codeview-command-line")
+        .must_have("-fdebug-compilation-dir=.");
+    assert!(cmd
+        .args
+        .windows(2)
+        .any(|pair| pair[0] == "-Xclang" && pair[1].starts_with("-object-file-name=")));
+}
+
+#[test]
 fn reproducible_codeview_clang_cl() {
     let test = Test::msvc();
     test.shim("clang-cl.exe");
