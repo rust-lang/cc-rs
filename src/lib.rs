@@ -2607,11 +2607,22 @@ impl Build {
         // Every object is compiled with the same compiler and flags, so work
         // them out once.
         let compiler = self.try_get_compiler()?;
+        let supports_codeview = compiler.is_like_clang_cl();
         // Likewise for the assembler of `.asm` files, once the first one needs it.
         let mut msvc_asm_tool = None;
+        let reproducible_codeview = supports_codeview
+            && !self.cuda
+            && self
+                .reproducible_codeview
+                .unwrap_or_else(|| self.get_env_boolean("CC_REPRODUCIBLE_CODEVIEW"));
         let compile_command_dir = self.compile_command_dir();
         let mut create_cmd = |obj: &Object| -> Result<Command, Error> {
-            let cmd = self.create_compile_object_cmd(obj, &compiler, &mut msvc_asm_tool)?;
+            let cmd = self.create_compile_object_cmd(
+                obj,
+                &compiler,
+                &mut msvc_asm_tool,
+                reproducible_codeview,
+            )?;
             if let Some(dir) = &compile_command_dir {
                 self.cargo_output.log_compile_command(&cmd, obj, dir);
             }
@@ -2660,6 +2671,7 @@ impl Build {
         obj: &Object,
         compiler: &Tool,
         msvc_asm_tool: &mut Option<Tool>,
+        reproducible_codeview: bool,
     ) -> Result<Command, Error> {
         let asm_ext = AsmFileExt::from_path(&obj.src);
         let is_asm = asm_ext.is_some();
@@ -2690,13 +2702,7 @@ impl Build {
                 is_arm,
             },
         );
-        if compiler.is_like_clang_cl()
-            && !is_asm
-            && !self.cuda
-            && self
-                .reproducible_codeview
-                .unwrap_or_else(|| self.get_env_boolean("CC_REPRODUCIBLE_CODEVIEW"))
-        {
+        if reproducible_codeview && !is_asm {
             // The destination filename is already derived by objects_from_files()
             // using stable, collision-aware source identities.
             // Do not embed OUT_DIR or other absolute output paths in CodeView.
