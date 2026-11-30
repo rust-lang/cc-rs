@@ -626,7 +626,7 @@ pub struct Build {
     build_cache: Arc<BuildCache>,
     inherit_rustflags: bool,
     inherit_trim_paths: bool,
-    reproducible_codeview: bool,
+    reproducible_codeview: Option<bool>,
     prefer_clang_cl_over_msvc: bool,
 }
 
@@ -774,7 +774,7 @@ impl Build {
             build_cache: Arc::default(),
             inherit_rustflags: true,
             inherit_trim_paths: true,
-            reproducible_codeview: false,
+            reproducible_codeview: None,
             prefer_clang_cl_over_msvc: false,
         }
     }
@@ -1173,7 +1173,7 @@ impl Build {
     /// Source paths embedded in debug information or predefined macros must
     /// still be remapped separately.
     pub fn reproducible_codeview(&mut self, enabled: bool) -> &mut Build {
-        self.reproducible_codeview = enabled;
+        self.reproducible_codeview = Some(enabled);
         self
     }
 
@@ -2608,7 +2608,11 @@ impl Build {
         let supports_codeview = compiler.is_like_clang_cl();
         // Likewise for the assembler of `.asm` files, once the first one needs it.
         let mut msvc_asm_tool = None;
-        let reproducible_codeview = supports_codeview && !self.cuda && self.reproducible_codeview;
+        let reproducible_codeview = supports_codeview
+            && !self.cuda
+            && self
+                .reproducible_codeview
+                .unwrap_or_else(|| self.get_env_boolean("CC_REPRODUCIBLE_CODEVIEW"));
         let compile_command_dir = self.compile_command_dir();
         let mut create_cmd = |obj: &Object| -> Result<Command, Error> {
             let cmd = self.create_compile_object_cmd(

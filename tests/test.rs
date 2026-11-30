@@ -5355,6 +5355,38 @@ fn reproducible_codeview_clang_cl() {
 }
 
 #[test]
+fn reproducible_codeview_env() {
+    for (value, explicit, expected) in [
+        ("1", None, true),
+        ("0", None, false),
+        ("1", Some(false), false),
+        ("0", Some(true), true),
+    ] {
+        let mut test = Test::msvc();
+        test.shim("clang-cl.exe");
+        test.env.set("CC_REPRODUCIBLE_CODEVIEW", value);
+
+        let mut build = test.gcc();
+        if let Some(enabled) = explicit {
+            build.reproducible_codeview(enabled);
+        }
+        build
+            .compiler(test.td.path().join("clang-cl.exe"))
+            .file("foo.c")
+            .compile("foo");
+
+        assert_eq!(
+            test.cmd(0)
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("-object-file-name=")),
+            expected,
+            "CC_REPRODUCIBLE_CODEVIEW={value}, explicit={explicit:?}",
+        );
+    }
+}
+
+#[test]
 fn reproducible_codeview_native_msvc_is_unchanged() {
     let test = Test::msvc();
 
