@@ -3668,6 +3668,19 @@ impl Build {
         }
     }
 
+    /// The version named by `-Cdwarf-version`, if cc-rs [inherits rustflags](Build::inherit_rustflags)
+    /// and rustc is given one.
+    fn rustc_dwarf_version(&self) -> Option<u32> {
+        if !self.inherit_rustflags {
+            return None;
+        }
+        // Flags that don't parse are left for `add_inherited_rustflags` to report.
+        match self.env.inherited().rustc_codegen_flags() {
+            Ok(Some(flags)) => flags.dwarf_version(),
+            _ => None,
+        }
+    }
+
     /// Translate cargo's `-Ztrim-paths` remap rules into compiler flags.
     ///
     /// [`trim-paths`]: https://doc.rust-lang.org/nightly/cargo/reference/unstable.html#profile-trim-paths-option
@@ -5345,6 +5358,11 @@ impl Build {
     }
 
     fn get_dwarf_version(&self) -> Option<u32> {
+        // `-Cdwarf-version` only picks the version, it doesn't turn debug info
+        // on, so this is only used together with the `-g` flag.
+        if let Some(version) = self.rustc_dwarf_version() {
+            return Some(version);
+        }
         // Tentatively matches the DWARF version defaults as of rustc 1.62.
         let target = self.get_target().ok()?;
         if matches!(

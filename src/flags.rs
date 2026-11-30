@@ -302,6 +302,10 @@ impl RustcCodegenFlags {
         self.target_cpu.as_deref()
     }
 
+    pub(crate) fn dwarf_version(&self) -> Option<u32> {
+        self.dwarf_version
+    }
+
     // Rust and clang/cc don't agree on what equivalent flags should look like.
     pub(crate) fn cc_flags(
         &self,
@@ -406,11 +410,9 @@ impl RustcCodegenFlags {
                 };
                 push_if_supported(cc_flag.into());
             }
-            // https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-gdwarf-2
-            // https://gcc.gnu.org/onlinedocs/gcc/Debugging-Options.html#index-gdwarf
-            if let Some(value) = self.dwarf_version {
-                push_if_supported(format!("-gdwarf-{value}").into());
-            }
+            // `-Cdwarf-version` is not forwarded here: it only picks the
+            // version of debug info that is already on, so it goes through
+            // `Build::get_dwarf_version` and is passed with the `-g` flag.
             // https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-fstack-protector
             // https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html#index-fstack-protector
             if let Some(value) = self.stack_protector.as_deref() {
