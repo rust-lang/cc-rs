@@ -55,6 +55,7 @@ fn cuda_inherits_rustflags_through_xcompiler() {
     test.env.set("CXX", "c++");
     test.env
         .set("CARGO_ENCODED_RUSTFLAGS", "-Cforce-frame-pointers=true");
+    test.env.set("TARGET", target);
     test.gcc()
         .target(target)
         .host(target)
@@ -87,7 +88,7 @@ fn dwarf_version_without_debug_info() {
     // `-gdwarf-N` turns debug info on in the C compiler, while
     // `-Cdwarf-version` alone doesn't for rustc, so a release build must not
     // get it.
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.env.set("CARGO_ENCODED_RUSTFLAGS", "-Cdwarf-version=5");
     test.gcc().debug(false).file("foo.c").compile("foo");
     test.cmd(0).must_not_have("-gdwarf-5");
@@ -95,7 +96,7 @@ fn dwarf_version_without_debug_info() {
 
 #[test]
 fn dwarf_version_with_debug_info() {
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.env.set("CARGO_ENCODED_RUSTFLAGS", "-Cdwarf-version=5");
     test.gcc().debug(true).file("foo.c").compile("foo");
     // Replaces the target's default version instead of following it.
@@ -255,6 +256,7 @@ fn linker_plugin_lto_does_not_enable_clang_lto_with_nvcc() {
     let target = "x86_64-unknown-linux-gnu";
     for cuda in [false, true] {
         let mut test = Test::clang();
+        test.env.set("TARGET", target);
         test.shim("nvcc");
         test.env.set("NVCC", test.td.path().join("nvcc"));
         test.env.set("CXX", "clang++");
@@ -382,11 +384,13 @@ fn rustflags_are_not_inherited_for_another_target() {
     test.env.set("TARGET", "aarch64-unknown-linux-gnu");
     test.env.set(
         "CARGO_ENCODED_RUSTFLAGS",
-        "-Cforce-frame-pointers=true\u{1f}-Clinker-plugin-lto\u{1f}-Ctarget-cpu=x86-64-v3",
+        "-Cforce-frame-pointers=true\u{1f}-Clinker-plugin-lto\u{1f}-Ctarget-cpu=x86-64-v3\u{1f}-Cdwarf-version=5",
     );
     test.gcc()
         .target("x86_64-unknown-linux-gnu")
         .host("x86_64-unknown-linux-gnu")
+        .debug(true)
+        .force_frame_pointer(false)
         .file("foo.c")
         .compile("foo");
     test.cmd_for_source("foo.c")
@@ -395,7 +399,10 @@ fn rustflags_are_not_inherited_for_another_target() {
         .must_not_have("-flto=thin")
         .must_not_have("-fno-omit-frame-pointer")
         // The other target's `-Ctarget-cpu` doesn't lift the pin.
-        .must_have("-march=x86-64");
+        .must_have("-march=x86-64")
+        // The target's default DWARF version, not the other target's.
+        .must_have("-gdwarf-4")
+        .must_not_have("-gdwarf-5");
 }
 
 #[test]

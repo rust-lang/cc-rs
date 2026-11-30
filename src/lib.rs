@@ -3668,10 +3668,10 @@ impl Build {
         }
     }
 
-    /// The version named by `-Cdwarf-version`, if cc-rs [inherits rustflags](Build::inherit_rustflags)
-    /// and rustc is given one.
+    /// The version named by `-Cdwarf-version`, if cc-rs [inherits rustflags](Build::inherit_rustflags),
+    /// compiles for Cargo's target, and rustc is given one.
     fn rustc_dwarf_version(&self) -> Option<u32> {
-        if !self.inherit_rustflags {
+        if !self.inherit_rustflags || !self.is_cargo_target() {
             return None;
         }
         // Flags that don't parse are left for `add_inherited_rustflags` to report.
