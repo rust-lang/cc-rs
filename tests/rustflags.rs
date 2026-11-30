@@ -4,10 +4,18 @@
 use crate::support::Test;
 mod support;
 
+/// Makes the target `test` compiles for Cargo's `TARGET`, since cc inherits
+/// `CARGO_ENCODED_RUSTFLAGS` only for that target.
+fn cargo_target(mut test: Test) -> Test {
+    let target = test.target();
+    test.env.set("TARGET", target);
+    test
+}
+
 #[test]
 fn sanity() {
     // Sanity check - no flags
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.env.set("CARGO_ENCODED_RUSTFLAGS", "");
     test.gcc().file("foo.c").compile("foo");
     test.cmd(0)
@@ -21,7 +29,7 @@ fn sanity() {
 #[test]
 fn inherits_rustflags() {
     // Correctly inherits flags from rustc
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.env.set(
         "CARGO_ENCODED_RUSTFLAGS",
         "-Cforce-frame-pointers=true\u{1f}-Ccode-model=small\u{1f}-Csoft-float\u{1f}-Cdwarf-version=5\u{1f}-Zstack-protector=strong",
@@ -47,6 +55,7 @@ fn cuda_inherits_rustflags_through_xcompiler() {
     test.env.set("CXX", "c++");
     test.env
         .set("CARGO_ENCODED_RUSTFLAGS", "-Cforce-frame-pointers=true");
+    test.env.set("TARGET", target);
     test.gcc()
         .target(target)
         .host(target)
@@ -79,7 +88,7 @@ fn dwarf_version_without_debug_info() {
     // `-gdwarf-N` turns debug info on in the C compiler, while
     // `-Cdwarf-version` alone doesn't for rustc, so a release build must not
     // get it.
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.env.set("CARGO_ENCODED_RUSTFLAGS", "-Cdwarf-version=5");
     test.gcc().debug(false).file("foo.c").compile("foo");
     test.cmd(0).must_not_have("-gdwarf-5");
@@ -87,7 +96,7 @@ fn dwarf_version_without_debug_info() {
 
 #[test]
 fn dwarf_version_with_debug_info() {
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.env.set("CARGO_ENCODED_RUSTFLAGS", "-Cdwarf-version=5");
     test.gcc().debug(true).file("foo.c").compile("foo");
     // Replaces the target's default version instead of following it.
@@ -98,7 +107,7 @@ fn dwarf_version_with_debug_info() {
 
 #[test]
 fn inherits_target_features() {
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.env.set(
         "CARGO_ENCODED_RUSTFLAGS",
         "-Ctarget-feature=+ssse3,+avx\u{1f}-C\u{1f}target-feature=+avx2,-sse4a,-sse2,+crt-static,+not-a-feature",
@@ -122,6 +131,7 @@ fn target_cpu_keeps_compiler_default() {
     let mut test = Test::gnu();
     test.env
         .set("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-cpu=x86-64-v3");
+    test.env.set("TARGET", "x86_64-unknown-linux-gnu");
     test.gcc()
         .target("x86_64-unknown-linux-gnu")
         .host("x86_64-unknown-linux-gnu")
@@ -138,6 +148,7 @@ fn default_target_cpu_still_pins_march() {
     let mut test = Test::gnu();
     test.env
         .set("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-cpu=x86-64");
+    test.env.set("TARGET", "x86_64-unknown-linux-gnu");
     test.gcc()
         .target("x86_64-unknown-linux-gnu")
         .host("x86_64-unknown-linux-gnu")
@@ -152,6 +163,7 @@ fn target_cpu_is_ignored_without_inherit_rustflags() {
     for flags in ["-Ctarget-cpu=x86-64-v3", "-Ctarget-cpu"] {
         let mut test = Test::gnu();
         test.env.set("CARGO_ENCODED_RUSTFLAGS", flags);
+        test.env.set("TARGET", "x86_64-unknown-linux-gnu");
         test.gcc()
             .target("x86_64-unknown-linux-gnu")
             .host("x86_64-unknown-linux-gnu")
@@ -165,7 +177,7 @@ fn target_cpu_is_ignored_without_inherit_rustflags() {
 #[test]
 fn no_stack_protector() {
     // Do *not* propagate -Zstack-protector=none
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.env.set(
         "CARGO_ENCODED_RUSTFLAGS",
         "-Cforce-frame-pointers=true\u{1f}-Ccode-model=small\u{1f}-Csoft-float\u{1f}-Cdwarf-version=5\u{1f}-Zstack-protector=none",
@@ -199,9 +211,9 @@ fn does_not_inherit_profile_flags() {
     }
 
     // Each `Test` holds the process environment lock, so run them one at a time.
-    check(Test::gnu());
+    check(cargo_target(Test::gnu()));
 
-    let mut clang = Test::clang();
+    let mut clang = cargo_target(Test::clang());
     clang.env.set("CC", "clang");
     check(clang);
 }
@@ -209,7 +221,7 @@ fn does_not_inherit_profile_flags() {
 #[test]
 fn disabled_linker_plugin_lto_does_not_enable_clang_lto() {
     for value in ["n", "no", "off", "false"] {
-        let mut test = Test::clang();
+        let mut test = cargo_target(Test::clang());
         test.env.set("CC", "clang");
         test.env.set(
             "CARGO_ENCODED_RUSTFLAGS",
@@ -228,7 +240,7 @@ fn enabled_linker_plugin_lto_preserves_clang_lto() {
         "-Clinker-plugin-lto=/path/to/LLVMgold.so",
         "-Clinker-plugin-lto=no\u{1f}-Clinker-plugin-lto",
     ] {
-        let mut test = Test::clang();
+        let mut test = cargo_target(Test::clang());
         test.env.set("CC", "clang");
         test.env.set("CARGO_ENCODED_RUSTFLAGS", flags);
         test.gcc().file("foo.c").compile("foo");
@@ -244,6 +256,7 @@ fn linker_plugin_lto_does_not_enable_clang_lto_with_nvcc() {
     let target = "x86_64-unknown-linux-gnu";
     for cuda in [false, true] {
         let mut test = Test::clang();
+        test.env.set("TARGET", target);
         test.shim("nvcc");
         test.env.set("NVCC", test.td.path().join("nvcc"));
         test.env.set("CXX", "clang++");
@@ -340,7 +353,7 @@ fn linker_plugin_lto_prefers_clang() {
         ("-L/opt/linker-plugin-lto/lib", "cc"),
         ("", "cc"),
     ] {
-        let mut test = Test::gnu();
+        let mut test = cargo_target(Test::gnu());
         test.shim("clang");
         // cc looks for `clang` on the inherited `PATH`, not on the one set
         // with `Build::env`.
@@ -353,10 +366,57 @@ fn linker_plugin_lto_prefers_clang() {
 
 #[test]
 fn no_rustflags_does_not_prefer_clang() {
-    let mut test = Test::gnu();
+    let mut test = cargo_target(Test::gnu());
     test.shim("clang");
     test.env.set("PATH", test.td.path());
     test.env.remove("CARGO_ENCODED_RUSTFLAGS");
     test.gcc().file("foo.c").compile("foo");
     test.cmd_for_source("foo.c").must_run("cc");
+}
+
+#[test]
+fn rustflags_are_not_inherited_for_another_target() {
+    // Cargo's RUSTFLAGS are for Cargo's target. A build for another target, such as a
+    // tool for the host while cross compiling, gets none of them.
+    let mut test = Test::gnu();
+    test.shim("clang");
+    test.env.set("PATH", test.td.path());
+    test.env.set("TARGET", "aarch64-unknown-linux-gnu");
+    test.env.set(
+        "CARGO_ENCODED_RUSTFLAGS",
+        "-Cforce-frame-pointers=true\u{1f}-Clinker-plugin-lto\u{1f}-Ctarget-cpu=x86-64-v3\u{1f}-Cdwarf-version=5",
+    );
+    test.gcc()
+        .target("x86_64-unknown-linux-gnu")
+        .host("x86_64-unknown-linux-gnu")
+        .debug(true)
+        .force_frame_pointer(false)
+        .file("foo.c")
+        .compile("foo");
+    test.cmd_for_source("foo.c")
+        // No linker-plugin LTO, so the default compiler and no `-flto=thin`.
+        .must_run("cc")
+        .must_not_have("-flto=thin")
+        .must_not_have("-fno-omit-frame-pointer")
+        // The other target's `-Ctarget-cpu` doesn't lift the pin.
+        .must_have("-march=x86-64")
+        // The target's default DWARF version, not the other target's.
+        .must_have("-gdwarf-4")
+        .must_not_have("-gdwarf-5");
+}
+
+#[test]
+fn linker_plugin_lto_without_inherit_rustflags_does_not_prefer_clang() {
+    let mut test = cargo_target(Test::gnu());
+    test.shim("clang");
+    test.env.set("PATH", test.td.path());
+    test.env
+        .set("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto");
+    test.gcc()
+        .inherit_rustflags(false)
+        .file("foo.c")
+        .compile("foo");
+    test.cmd_for_source("foo.c")
+        .must_run("cc")
+        .must_not_have("-flto=thin");
 }
