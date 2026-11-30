@@ -89,7 +89,6 @@ fn probe_source_file(
     // Close the file handle *now*, otherwise the compiler may fail to open it on Windows
     // (#1082). The file stays on disk and its path remains valid until `tmp` is dropped.
     tmp_file.flush()?;
-    tmp_file.sync_data()?;
     drop(tmp_file);
     Ok(tmp)
 }
@@ -236,27 +235,35 @@ impl Tool {
         ) -> Result<ToolFamily, Error> {
             cargo_output.print_debug(&stdout);
 
-            // https://gitlab.kitware.com/cmake/cmake/-/blob/69a2eeb9dff5b60f2f1e5b425002a0fd45b7cadb/Modules/CMakeDetermineCompilerId.cmake#L267-271
-            // stdin is set to null to ensure that the help output is never paginated.
-            let accepts_cl_style_flags = run(
-                Command::new(path)
-                    .args(args)
-                    .arg("-?")
-                    .stdin(Stdio::null())
-                    .set_family_detection_env(env),
-                &{
-                    // the errors are not errors!
-                    let mut cargo_output = cargo_output.quiet_unless_debug();
-                    cargo_output.output = OutputKind::Discard;
-                    cargo_output
-                },
-            )
-            .is_ok();
-
             let clang = stdout.contains(r#""clang""#);
             let gcc = stdout.contains(r#""gcc""#);
             let emscripten = stdout.contains(r#""emscripten""#);
             let vxworks = stdout.contains(r#""VxWorks""#);
+
+            // https://gitlab.kitware.com/cmake/cmake/-/blob/69a2eeb9dff5b60f2f1e5b425002a0fd45b7cadb/Modules/CMakeDetermineCompilerId.cmake#L267-271
+            // stdin is set to null to ensure that the help output is never paginated.
+            //
+            // The probe tells `clang-cl` from `clang`, and `cl.exe` from a
+            // compiler that defines none of the macros. Skip it for a compiler
+            // that defines `__GNUC__` or `__VXWORKS__` but not `__clang__`:
+            // that is always GNU, except that one defining `__GNUC__` and
+            // accepting `-?` used to be taken for MSVC. No such compiler is
+            // known, and it would not accept the cl-style flags anyway.
+            let accepts_cl_style_flags = (clang || !(gcc || vxworks))
+                && run(
+                    Command::new(path)
+                        .args(args)
+                        .arg("-?")
+                        .stdin(Stdio::null())
+                        .set_family_detection_env(env),
+                    &{
+                        // the errors are not errors!
+                        let mut cargo_output = cargo_output.quiet_unless_debug();
+                        cargo_output.output = OutputKind::Discard;
+                        cargo_output
+                    },
+                )
+                .is_ok();
 
             match (clang, accepts_cl_style_flags, gcc, emscripten, vxworks) {
                 (clang_cl, true, _, false, false) => Ok(ToolFamily::Msvc { clang_cl }),
