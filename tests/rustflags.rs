@@ -245,9 +245,58 @@ fn linker_plugin_lto_does_not_enable_clang_lto_with_nvcc() {
             .must_have("--target=x86_64-unknown-linux-gnu")
             .must_have("-fno-omit-frame-pointer");
         if cuda {
-            compile.must_not_have("-flto=thin");
+            compile
+                .must_not_have("-flto=thin")
+                .must_have("-ccbin=clang++");
         } else {
             compile.must_have("-flto=thin");
+        }
+    }
+}
+
+/// cc looks for Clang first for linker-plugin LTO, but not as nvcc's host
+/// compiler, which gets no `-flto=thin`.
+#[test]
+fn linker_plugin_lto_does_not_prefer_clang_for_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    for (cuda, ccbin) in [(false, true), (true, true), (true, false)] {
+        let mut test = Test::gnu();
+        test.shim("clang++").shim("nvcc");
+        // cc looks for `clang++` on the inherited `PATH`, not on the one set
+        // with `Build::env`.
+        test.env.set("PATH", test.td.path());
+        test.env.set("NVCC", test.td.path().join("nvcc"));
+        // The build is for Cargo's `TARGET`, as in a build script.
+        test.env.set("TARGET", target);
+        test.env
+            .set("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto");
+        test.collect_flag_supported_probes();
+        test.gcc()
+            .target(target)
+            .host(target)
+            .cpp(true)
+            .cuda(cuda)
+            .cudart("none")
+            .ccbin(ccbin)
+            .flag_if_supported("-Wchecked")
+            .file("foo.cu")
+            .compile("foo");
+        let compile = test.cmd_for_source("foo.cu");
+        if cuda {
+            // The flag check looks up the host compiler the same way.
+            let check = test.get_flag_supported_probes(0);
+            for cmd in [&compile, &check] {
+                cmd.must_run("nvcc")
+                    // The flags are those of `c++`, not Clang's: only a Clang
+                    // gets `--target`. Without `-ccbin` they go to nvcc's own
+                    // default host compiler.
+                    .must_not_have("--target=x86_64-unknown-linux-gnu");
+                if ccbin {
+                    cmd.must_have("-ccbin=c++");
+                }
+            }
+        } else {
+            compile.must_run("clang++");
         }
     }
 }
