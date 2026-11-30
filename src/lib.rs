@@ -382,6 +382,7 @@
 //! files if the sources are unchanged.
 
 #![doc(html_root_url = "https://docs.rs/cc/1.0")]
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 use std::borrow::Cow;
 use std::env;
@@ -392,7 +393,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use shlex::Shlex;
 
@@ -553,7 +554,7 @@ struct BuildCache {
 /// Add `value` to `emitted` unless it is already there, and tell whether it
 /// was added.
 fn push_if_new(emitted: &Mutex<Vec<Box<str>>>, value: &str) -> bool {
-    let mut emitted = emitted.lock().unwrap();
+    let mut emitted = emitted.lock().unwrap_or_else(PoisonError::into_inner);
     let new = !emitted.iter().any(|emitted| **emitted == *value);
     if new {
         emitted.push(value.into());
@@ -2045,7 +2046,12 @@ impl Build {
 
                 let mut tmp_src =
                     crate::tempfile::NamedTempfile::new(&dir, self.flag_check_src_name())?;
-                let mut tmp_file = tmp_src.take_file().unwrap();
+                let mut tmp_file = tmp_src.take_file().ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::IOError,
+                        "temporary flag check source file was already taken",
+                    )
+                })?;
                 Self::write_flag_check_src(&mut tmp_file)?;
                 // Close the handle before invoking the compiler; Windows
                 // cannot open a file that another handle still holds.
@@ -2105,7 +2111,7 @@ impl Build {
             .build_cache
             .known_flag_support_status_cache
             .read()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(key)
             .and_then(|answers| answers.get(flag))
             .copied()
@@ -2238,7 +2244,7 @@ impl Build {
             .build_cache
             .known_flag_support_status_cache
             .write()
-            .unwrap();
+            .unwrap_or_else(PoisonError::into_inner);
         // Only clone the key the first time it is seen.
         match cache.get_mut(key) {
             Some(answers) => {
@@ -4514,7 +4520,13 @@ impl Build {
         if cfg!(windows) && android_clang_compiler_uses_target_arg_internally(&tool.path) {
             if let Some(path) = tool.path.file_name() {
                 let file_name = path.to_string_lossy().to_ascii_lowercase();
-                let (target, clang) = file_name.split_at(file_name.rfind('-').unwrap());
+                let Some(split_idx) = file_name.rfind('-') else {
+                    return Err(Error::new(
+                        ErrorKind::InvalidArgument,
+                        format!("android clang compiler name {file_name} has no `-` separator"),
+                    ));
+                };
+                let (target, clang) = file_name.split_at(split_idx);
 
                 tool.has_internal_target_arg = true;
                 tool.path.set_file_name(clang.trim_start_matches('-'));
@@ -4524,10 +4536,12 @@ impl Build {
                 // Additionally, shell scripts for target i686-linux-android versions 16 to 24
                 // pass the `mstackrealign` option so we do that here as well.
                 if target.contains("i686-linux-android") {
-                    let (_, version) = target.split_at(target.rfind('d').unwrap() + 1);
-                    if let Ok(version) = version.parse::<u32>() {
-                        if version > 15 && version < 25 {
-                            tool.push_arg_str("-mstackrealign");
+                    if let Some(idx) = target.rfind('d') {
+                        let (_, version) = target.split_at(idx + 1);
+                        if let Ok(version) = version.parse::<u32>() {
+                            if version > 15 && version < 25 {
+                                tool.push_arg_str("-mstackrealign");
+                            }
                         }
                     }
                 }
@@ -5714,7 +5728,7 @@ impl Build {
             .build_cache
             .apple_sdk_root_cache
             .read()
-            .expect("apple_sdk_root_cache lock failed")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(sdk)
             .cloned()
         {
@@ -5724,7 +5738,7 @@ impl Build {
         self.build_cache
             .apple_sdk_root_cache
             .write()
-            .expect("apple_sdk_root_cache lock failed")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(sdk, sdk_path.clone());
         Ok(sdk_path)
     }
@@ -5735,7 +5749,7 @@ impl Build {
             .build_cache
             .apple_versions_cache
             .read()
-            .expect("apple_versions_cache lock failed")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(sdk)
             .cloned()
         {
@@ -5846,7 +5860,7 @@ impl Build {
         self.build_cache
             .apple_versions_cache
             .write()
-            .expect("apple_versions_cache lock failed")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(sdk, version.clone());
 
         version

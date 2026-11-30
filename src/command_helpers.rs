@@ -332,9 +332,9 @@ impl StderrForwarder {
 fn write_warning(line: &[u8]) {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
-    stdout.write_all(b"cargo:warning=").unwrap();
-    stdout.write_all(line).unwrap();
-    stdout.write_all(b"\n").unwrap();
+    let _ = stdout.write_all(b"cargo:warning=");
+    let _ = stdout.write_all(line);
+    let _ = stdout.write_all(b"\n");
 }
 
 fn wait_on_child(

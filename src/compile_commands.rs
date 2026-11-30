@@ -188,6 +188,7 @@ pub fn json_compilation_database(
 ) -> impl fmt::Display {
     let commands = Cell::new(Some(commands.into_iter()));
     from_fn(move |f| {
+        #[allow(clippy::expect_used)]
         let mut commands = commands
             .take()
             .expect("a `json_compilation_database` can only be formatted once");

@@ -15,7 +15,7 @@ use std::{
     iter,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
 };
 
 pub(crate) type CompilerFamilyLookupCache = VecMap<CompilerCommandKey, ToolFamily>;
@@ -84,7 +84,12 @@ fn probe_source_file(
         )
         .into(),
     })?;
-    let mut tmp_file = tmp.take_file().unwrap();
+    let mut tmp_file = tmp.take_file().ok_or_else(|| {
+        Error::new(
+            ErrorKind::IOError,
+            format!("temporary file for {name} was already taken"),
+        )
+    })?;
     tmp_file.write_all(contents)?;
     // Close the file handle *now*, otherwise the compiler may fail to open it on Windows
     // (#1082). The file stays on disk and its path remains valid until `tmp` is dropped.
@@ -346,14 +351,18 @@ impl Tool {
                 env.inherited().clone(),
                 env.explicit.clone().into_boxed_slice(),
             );
-            if let Some(family) = cached_compiler_family.read().unwrap().get(&cache_key) {
+            if let Some(family) = cached_compiler_family
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&cache_key)
+            {
                 return Ok(*family);
             }
 
             let family = detect_family_inner(path, args, env, cargo_output, out_dir)?;
             cached_compiler_family
                 .write()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .insert(cache_key, family);
             Ok(family)
         };
@@ -425,7 +434,11 @@ impl Tool {
             self.inherited_env.clone(),
             self.env.clone().into_boxed_slice(),
         );
-        if let Some(uses_libcxx) = cache.read().unwrap().get(&key) {
+        if let Some(uses_libcxx) = cache
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+        {
             return Ok(*uses_libcxx);
         }
 
@@ -443,7 +456,10 @@ impl Tool {
         )?;
         let uses_libcxx = String::from_utf8_lossy(&stdout).contains(r#""libcxx""#);
 
-        cache.write().unwrap().insert(key, uses_libcxx);
+        cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, uses_libcxx);
         Ok(uses_libcxx)
     }
 
@@ -503,7 +519,9 @@ impl Tool {
     ///
     /// Currently only checks optimization flags.
     pub(crate) fn is_duplicate_opt_arg(&self, flag: &OsString) -> bool {
-        let flag = flag.to_str().unwrap();
+        let Some(flag) = flag.to_str() else {
+            return false;
+        };
         let mut chars = flag.chars();
 
         // Only duplicate check compiler flags
