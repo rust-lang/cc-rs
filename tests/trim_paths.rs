@@ -148,6 +148,68 @@ fn opt_out() {
     }
 }
 
+/// nvcc passes the remap flags, from `-Ztrim-paths` and from
+/// `Build::remap_source_path`, on to the host compiler after `-Xcompiler`, and
+/// the checks for them run nvcc the same way.
+#[test]
+fn cuda_scope_all_and_remap_source_path() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "c++");
+    test.env.set("CARGO_TRIM_PATHS_SCOPE", "all");
+    test.env.set("CARGO_TRIM_PATHS_REMAP", remap());
+    test.collect_flag_supported_probes();
+    test.gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .cudart("none")
+        // Like nvcc, the shim rejects a host compiler flag given to it
+        // directly.
+        .env(
+            "CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER",
+            "-ffunction-sections",
+        )
+        .remap_source_path("/fixture/src", ".")
+        .file("foo.cu")
+        .try_compile("foo")
+        .unwrap();
+
+    for (i, probe) in ["-fmacro-prefix-map", "-fdebug-prefix-map"]
+        .iter()
+        .enumerate()
+    {
+        let check = test.get_flag_supported_probes(i);
+        check.must_run("nvcc").must_have("-ccbin=c++");
+        let probe = format!("{probe}=/probe=/probe");
+        assert!(
+            check
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-Xcompiler", probe.as_str()]),
+            "{:?}",
+            check.args
+        );
+    }
+    let compile = test.cmd_for_source("foo.cu");
+    let remap_flags = [
+        "-fmacro-prefix-map=/fixture/src=.",
+        "-fdebug-prefix-map=/fixture/src=.",
+    ];
+    for flag in MACRO_FLAGS.iter().chain(OBJECT_FLAGS).chain(&remap_flags) {
+        assert!(
+            compile
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-Xcompiler", flag]),
+            "{flag}: {:?}",
+            compile.args
+        );
+    }
+}
+
 #[test]
 fn msvc_cl_scope_all() {
     let mut test = Test::msvc();

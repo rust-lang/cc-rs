@@ -315,6 +315,8 @@ impl RustcCodegenFlags {
         flag_support_key: &mut Option<CompilerFlag>,
     ) {
         let family = tool.family;
+        // Whether cc compiles with the nvcc it found.
+        let nvcc = tool.cuda;
         // Push `flag` to `flags` if it is supported by the currently used CC
         // Takes a `Cow`, so that a literal is only copied when it is pushed
         // and a formatted flag isn't copied at all.
@@ -323,7 +325,7 @@ impl RustcCodegenFlags {
                 .is_flag_supported_inner(OsStr::new(&*flag), tool, target, flag_support_key)
                 .unwrap_or(false)
             {
-                tool.args.push(flag.into_owned().into());
+                tool.push_cc_arg(flag.into_owned().into());
             } else {
                 build.cargo_output.print_warning(&format!(
                     "Inherited flag {flag:?} is not supported by the currently used CC"
@@ -458,7 +460,10 @@ impl RustcCodegenFlags {
                 }
 
                 // https://doc.rust-lang.org/rustc/linker-plugin-lto.html
-                if self.linker_plugin_lto() {
+                //
+                // Not with nvcc: the host compiler's objects would be LLVM
+                // bitcode, which nvcc's `--device-link` step may not take.
+                if self.linker_plugin_lto() && !nvcc {
                     // https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-flto
                     // In order to use linker-plugin-lto to achieve cross-lang lto, cc has to use thin LTO
                     // to compile the c/c++ libraries because llvm linker plugin/lld uses thin LTO by default.

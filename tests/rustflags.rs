@@ -37,6 +37,44 @@ fn inherits_rustflags() {
 }
 
 #[test]
+fn cuda_inherits_rustflags_through_xcompiler() {
+    // nvcc takes only its own options, so it gets the inherited flags after
+    // `-Xcompiler`, and the checks for them pass them that way too.
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "c++");
+    test.env
+        .set("CARGO_ENCODED_RUSTFLAGS", "-Cforce-frame-pointers=true");
+    test.gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .cudart("none")
+        // Like nvcc, the shim rejects a host compiler flag given to it
+        // directly.
+        .env(
+            "CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER",
+            "-ffunction-sections",
+        )
+        .file("foo.cu")
+        .try_compile("foo")
+        .unwrap();
+    let compile = test.cmd_for_source("foo.cu");
+    for flag in ["-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer"] {
+        assert!(
+            compile
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-Xcompiler", flag]),
+            "{flag}: {:?}",
+            compile.args
+        );
+    }
+}
+
+#[test]
 fn dwarf_version_without_debug_info() {
     // `-gdwarf-N` turns debug info on in the C compiler, while
     // `-Cdwarf-version` alone doesn't for rustc, so a release build must not
@@ -195,6 +233,93 @@ fn enabled_linker_plugin_lto_preserves_clang_lto() {
         test.env.set("CARGO_ENCODED_RUSTFLAGS", flags);
         test.gcc().file("foo.c").compile("foo");
         test.cmd_for_source("foo.c").must_have("-flto=thin");
+    }
+}
+
+/// With nvcc the host compiler's objects stay native code, since nvcc's
+/// `--device-link` step may not take LLVM bitcode. Other inherited flags still
+/// reach the compile.
+#[test]
+fn linker_plugin_lto_does_not_enable_clang_lto_with_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    for cuda in [false, true] {
+        let mut test = Test::clang();
+        test.shim("nvcc");
+        test.env.set("NVCC", test.td.path().join("nvcc"));
+        test.env.set("CXX", "clang++");
+        test.env.set(
+            "CARGO_ENCODED_RUSTFLAGS",
+            "-Clinker-plugin-lto\u{1f}-Cforce-frame-pointers=true",
+        );
+        test.gcc()
+            .target(target)
+            .host(target)
+            .cpp(true)
+            .cuda(cuda)
+            .cudart("none")
+            .file("foo.cu")
+            .compile("foo");
+        let compile = test.cmd_for_source("foo.cu");
+        compile
+            .must_run(if cuda { "nvcc" } else { "clang++" })
+            // Only a Clang gets `--target`, so the host compiler's family is
+            // Clang in both builds.
+            .must_have("--target=x86_64-unknown-linux-gnu")
+            .must_have("-fno-omit-frame-pointer");
+        if cuda {
+            compile
+                .must_not_have("-flto=thin")
+                .must_have("-ccbin=clang++");
+        } else {
+            compile.must_have("-flto=thin");
+        }
+    }
+}
+
+/// cc looks for Clang first for linker-plugin LTO, but not as nvcc's host
+/// compiler, which gets no `-flto=thin`.
+#[test]
+fn linker_plugin_lto_does_not_prefer_clang_for_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    for (cuda, ccbin) in [(false, true), (true, true), (true, false)] {
+        let mut test = Test::gnu();
+        test.shim("clang++").shim("nvcc");
+        // cc looks for `clang++` on the inherited `PATH`, not on the one set
+        // with `Build::env`.
+        test.env.set("PATH", test.td.path());
+        test.env.set("NVCC", test.td.path().join("nvcc"));
+        // The build is for Cargo's `TARGET`, as in a build script.
+        test.env.set("TARGET", target);
+        test.env
+            .set("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto");
+        test.collect_flag_supported_probes();
+        test.gcc()
+            .target(target)
+            .host(target)
+            .cpp(true)
+            .cuda(cuda)
+            .cudart("none")
+            .ccbin(ccbin)
+            .flag_if_supported("-Wchecked")
+            .file("foo.cu")
+            .compile("foo");
+        let compile = test.cmd_for_source("foo.cu");
+        if cuda {
+            // The flag check looks up the host compiler the same way.
+            let check = test.get_flag_supported_probes(0);
+            for cmd in [&compile, &check] {
+                cmd.must_run("nvcc")
+                    // The flags are those of `c++`, not Clang's: only a Clang
+                    // gets `--target`. Without `-ccbin` they go to nvcc's own
+                    // default host compiler.
+                    .must_not_have("--target=x86_64-unknown-linux-gnu");
+                if ccbin {
+                    cmd.must_have("-ccbin=c++");
+                }
+            }
+        } else {
+            compile.must_run("clang++");
+        }
     }
 }
 
