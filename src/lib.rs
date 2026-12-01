@@ -626,7 +626,7 @@ pub struct Build {
     build_cache: Arc<BuildCache>,
     inherit_rustflags: bool,
     inherit_trim_paths: bool,
-    reproducible_codeview: bool,
+    reproducible_codeview: Option<bool>,
     prefer_clang_cl_over_msvc: bool,
 }
 
@@ -774,7 +774,7 @@ impl Build {
             build_cache: Arc::default(),
             inherit_rustflags: true,
             inherit_trim_paths: true,
-            reproducible_codeview: false,
+            reproducible_codeview: None,
             prefer_clang_cl_over_msvc: false,
         }
     }
@@ -1173,7 +1173,7 @@ impl Build {
     /// Source paths embedded in debug information or predefined macros must
     /// still be remapped separately.
     pub fn reproducible_codeview(&mut self, enabled: bool) -> &mut Build {
-        self.reproducible_codeview = enabled;
+        self.reproducible_codeview = Some(enabled);
         self
     }
 
@@ -2690,7 +2690,13 @@ impl Build {
                 is_arm,
             },
         );
-        if self.reproducible_codeview && compiler.is_like_clang_cl() && !is_asm && !self.cuda {
+        if compiler.is_like_clang_cl()
+            && !is_asm
+            && !self.cuda
+            && self
+                .reproducible_codeview
+                .unwrap_or_else(|| self.get_env_boolean("CC_REPRODUCIBLE_CODEVIEW"))
+        {
             // The destination filename is already derived by objects_from_files()
             // using stable, collision-aware source identities.
             // Do not embed OUT_DIR or other absolute output paths in CodeView.
