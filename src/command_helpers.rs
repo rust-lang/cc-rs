@@ -610,8 +610,50 @@ pub(crate) fn run_output_ignoring_line(
     if status.success() {
         Ok(stdout)
     } else {
-        Err(cargo_output.command_failed(cmd, status))
+        let err = cargo_output.command_failed(cmd, status);
+        if let Some(note) = cross_compile_hint(&stderr) {
+            let message = err.to_string();
+            return Err(Error::new(
+                ErrorKind::ToolExecError,
+                format!("{message}{note}"),
+            ));
+        }
+        Err(err)
     }
+}
+
+/// Detect a common cross-compilation misconfiguration from a failed
+/// command's `stderr` and return an extra note to append to the error.
+///
+/// When cross-compiling it is common to accidentally invoke a compiler
+/// configured for the host (e.g. a system `gcc`) without target headers
+/// installed. The compiler then fails with a missing-header error such as
+/// `fatal error: stdio.h: No such file or directory`. This returns a
+/// `Some(note)` guiding the user in that case, and `None` otherwise. See
+/// <https://github.com/rust-lang/cc-rs/issues/1391>.
+fn cross_compile_hint(stderr: &[u8]) -> Option<String> {
+    const MISSING_HEADER_MARKERS: &[&[u8]] = &[b"No such file or directory", b"not found"];
+    // Only consider stderr that names a header (`.h`) and also reports it is
+    // missing, to avoid false positives on unrelated failures.
+    let names_header = contains_subslice(stderr, b".h");
+    let reports_missing = MISSING_HEADER_MARKERS
+        .iter()
+        .any(|marker| contains_subslice(stderr, marker));
+    if !(names_header && reports_missing) {
+        return None;
+    }
+    Some(
+        "\nnote: a required system header was not found; if you are cross-compiling, \
+         make sure a compiler and headers for the target are installed and that the \
+         target `*-cc`/`-gcc` tool is used instead of a host-configured compiler \
+         (see https://github.com/rust-lang/cc-rs/issues/1391)"
+            .to_string(),
+    )
+}
+
+/// Whether `haystack` contains `needle` as a contiguous subsequence.
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 /// The non-empty lines of `stderr` to forward as warnings, skipping any line
@@ -762,6 +804,33 @@ mod tests {
         let stderr = b"expando.c\n\nsecond\n";
         let warnings: Vec<_> = stderr_warnings(stderr, None).collect();
         assert_eq!(warnings, [&b"expando.c"[..], &b"second"[..]]);
+    }
+
+    #[test]
+    fn cross_compile_hint_detects_missing_header() {
+        // Host gcc invoked while cross-compiling: target headers are absent.
+        let stderr = b"foo.c:1:10: fatal error: stdio.h: No such file or directory\n";
+        let note = cross_compile_hint(stderr).expect("expected a cross-compile note");
+        assert!(note.contains("cross-compiling"), "note was: {note}");
+        assert!(
+            note.contains("1391"),
+            "note should reference the issue: {note}"
+        );
+    }
+
+    #[test]
+    fn cross_compile_hint_ignores_unrelated_failure() {
+        // A linker/compile error that is not a missing header must not trigger
+        // the note.
+        let stderr = b"foo.c:3:5: error: expected ';' before '}' token\n";
+        assert!(cross_compile_hint(stderr).is_none());
+    }
+
+    #[test]
+    fn cross_compile_hint_ignores_missing_header_without_marker() {
+        // Names a header but the failure is unrelated to it being missing.
+        let stderr = b"stdio.h:3:5: error: expected ';' before '}' token\n";
+        assert!(cross_compile_hint(stderr).is_none());
     }
 }
 
