@@ -1161,14 +1161,14 @@ impl Build {
         self
     }
 
-    /// Normalize build-directory-dependent `CodeView` records emitted by clang-cl.
+    /// Normalize build-directory-dependent `CodeView` records emitted by Clang.
     ///
     /// Uses the generated object's filename for the `CodeView` object-name record,
     /// omits the embedded compiler command line, and sets the debug compilation
     /// directory to `.`.
     ///
-    /// This option is disabled by default and currently applies only to
-    /// clang-cl compilation of C and C++ sources.
+    /// This option is disabled by default. It applies to C and C++ sources
+    /// compiled with clang-cl or with plain clang targeting the MSVC ABI.
     ///
     /// Source paths embedded in debug information or predefined macros must
     /// still be remapped separately.
@@ -2690,11 +2690,7 @@ impl Build {
                 is_arm,
             },
         );
-        // On Windows GNU targets clang defaults to DWARF unless given -gcodeview.
-        let supports_codeview = compiler.is_like_clang_cl()
-            || (compiler.is_like_clang()
-                && target.os == "windows"
-                && (msvc || compiler.args().iter().any(|arg| arg == "-gcodeview")));
+        let supports_codeview = compiler.is_like_clang_cl() || (compiler.is_like_clang() && msvc);
         if supports_codeview
             && !is_asm
             && !self.cuda

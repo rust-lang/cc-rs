@@ -5361,7 +5361,7 @@ fn reproducible_codeview_plain_clang() {
         ("aarch64-pc-windows-msvc", false, true),
         ("x86_64-pc-windows-gnu", false, false),
         ("x86_64-pc-windows-gnullvm", false, false),
-        ("x86_64-pc-windows-gnu", true, true),
+        ("x86_64-pc-windows-gnu", true, false),
     ] {
         let test = Test::clang();
         let mut build = test.gcc();
