@@ -393,7 +393,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use shlex::Shlex;
 
@@ -554,7 +554,7 @@ struct BuildCache {
 /// Add `value` to `emitted` unless it is already there, and tell whether it
 /// was added.
 fn push_if_new(emitted: &Mutex<Vec<Box<str>>>, value: &str) -> bool {
-    let mut emitted = emitted.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut emitted = emitted.unpoisoned_lock();
     let new = !emitted.iter().any(|emitted| **emitted == *value);
     if new {
         emitted.push(value.into());
@@ -2110,8 +2110,7 @@ impl Build {
         if let Some(is_supported) = self
             .build_cache
             .known_flag_support_status_cache
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unpoisoned_read()
             .get(key)
             .and_then(|answers| answers.get(flag))
             .copied()
@@ -2243,8 +2242,7 @@ impl Build {
         let mut cache = self
             .build_cache
             .known_flag_support_status_cache
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+            .unpoisoned_write();
         // Only clone the key the first time it is seen.
         match cache.get_mut(key) {
             Some(answers) => {
@@ -5727,8 +5725,7 @@ impl Build {
         if let Some(ret) = self
             .build_cache
             .apple_sdk_root_cache
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unpoisoned_read()
             .get(sdk)
             .cloned()
         {
@@ -5737,8 +5734,7 @@ impl Build {
         let sdk_path = self.apple_sdk_root_inner(sdk)?;
         self.build_cache
             .apple_sdk_root_cache
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unpoisoned_write()
             .insert(sdk, sdk_path.clone());
         Ok(sdk_path)
     }
@@ -5748,8 +5744,7 @@ impl Build {
         if let Some(ret) = self
             .build_cache
             .apple_versions_cache
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unpoisoned_read()
             .get(sdk)
             .cloned()
         {
@@ -5859,8 +5854,7 @@ impl Build {
 
         self.build_cache
             .apple_versions_cache
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unpoisoned_write()
             .insert(sdk, version.clone());
 
         version

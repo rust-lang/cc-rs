@@ -3,7 +3,7 @@ use crate::{
     command_helpers::{run_output, spawn_and_wait_for_output, CargoOutput, CommandExt},
     run,
     tempfile::NamedTempfile,
-    utilities::{HashRecorder, IgnoreAsciiCase, OnceLock, VecMap},
+    utilities::{HashRecorder, IgnoreAsciiCase, OnceLock, RwLockExt, VecMap},
     Error, ErrorKind, OutputKind,
 };
 use std::{
@@ -15,7 +15,7 @@ use std::{
     iter,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, RwLock},
 };
 
 pub(crate) type CompilerFamilyLookupCache = VecMap<CompilerCommandKey, ToolFamily>;
@@ -351,18 +351,13 @@ impl Tool {
                 env.inherited().clone(),
                 env.explicit.clone().into_boxed_slice(),
             );
-            if let Some(family) = cached_compiler_family
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&cache_key)
-            {
+            if let Some(family) = cached_compiler_family.unpoisoned_read().get(&cache_key) {
                 return Ok(*family);
             }
 
             let family = detect_family_inner(path, args, env, cargo_output, out_dir)?;
             cached_compiler_family
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
+                .unpoisoned_write()
                 .insert(cache_key, family);
             Ok(family)
         };
@@ -434,11 +429,7 @@ impl Tool {
             self.inherited_env.clone(),
             self.env.clone().into_boxed_slice(),
         );
-        if let Some(uses_libcxx) = cache
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-        {
+        if let Some(uses_libcxx) = cache.unpoisoned_read().get(&key) {
             return Ok(*uses_libcxx);
         }
 
@@ -456,10 +447,7 @@ impl Tool {
         )?;
         let uses_libcxx = String::from_utf8_lossy(&stdout).contains(r#""libcxx""#);
 
-        cache
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, uses_libcxx);
+        cache.unpoisoned_write().insert(key, uses_libcxx);
         Ok(uses_libcxx)
     }
 
