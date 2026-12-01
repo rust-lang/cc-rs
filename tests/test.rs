@@ -5357,23 +5357,36 @@ fn create_archive_and_emit_link_directives_match_compile() {
 
 #[test]
 fn reproducible_codeview_plain_clang() {
-    let test = Test::msvc();
-    test.shim("clang.exe");
+    for (target, explicit_codeview, expected) in [
+        ("aarch64-pc-windows-msvc", false, true),
+        ("x86_64-pc-windows-gnu", false, false),
+        ("x86_64-pc-windows-gnullvm", false, false),
+        ("x86_64-pc-windows-gnu", true, true),
+    ] {
+        let test = Test::clang();
+        let mut build = test.gcc();
+        if explicit_codeview {
+            build.flag("-gcodeview");
+        }
+        build
+            .target(target)
+            .compiler(test.td.path().join("clang"))
+            .reproducible_codeview(true)
+            .file("foo.c")
+            .try_compile_intermediates()
+            .unwrap();
 
-    test.gcc()
-        .target("aarch64-pc-windows-msvc")
-        .compiler(test.td.path().join("clang.exe"))
-        .reproducible_codeview(true)
-        .file("foo.c")
-        .compile("foo");
-
-    let cmd = test.cmd(0);
-    cmd.must_have("-gno-codeview-command-line")
-        .must_have("-fdebug-compilation-dir=.");
-    assert!(cmd
-        .args
-        .windows(2)
-        .any(|pair| pair[0] == "-Xclang" && pair[1].starts_with("-object-file-name=")));
+        let cmd = test.cmd(0);
+        if expected {
+            assert!(cmd
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-Xclang", "-gno-codeview-command-line"]));
+        } else {
+            cmd.must_not_have("-gno-codeview-command-line")
+                .must_not_have("-fdebug-compilation-dir=.");
+        }
+    }
 }
 
 #[test]
@@ -5389,8 +5402,8 @@ fn reproducible_codeview_clang_cl() {
 
     let cmd = test.cmd(0);
 
-    cmd.must_have("/clang:-gno-codeview-command-line")
-        .must_have("/clang:-fdebug-compilation-dir=.")
+    cmd.must_have("-gno-codeview-command-line")
+        .must_have("-fdebug-compilation-dir=.")
         .must_have("-Xclang");
 
     let object_names: Vec<_> = cmd
@@ -5469,8 +5482,8 @@ fn reproducible_codeview_native_msvc_is_unchanged() {
         .compile("foo");
 
     let cmd = test.cmd(0);
-    cmd.must_not_have("/clang:-gno-codeview-command-line")
-        .must_not_have("/clang:-fdebug-compilation-dir=.")
+    cmd.must_not_have("-gno-codeview-command-line")
+        .must_not_have("-fdebug-compilation-dir=.")
         .must_not_have("-Xclang");
 
     assert!(!cmd
@@ -5490,8 +5503,8 @@ fn reproducible_codeview_disabled_by_default() {
         .compile("foo");
 
     let cmd = test.cmd(0);
-    cmd.must_not_have("/clang:-gno-codeview-command-line")
-        .must_not_have("/clang:-fdebug-compilation-dir=.")
+    cmd.must_not_have("-gno-codeview-command-line")
+        .must_not_have("-fdebug-compilation-dir=.")
         .must_not_have("-Xclang");
 
     assert!(!cmd
