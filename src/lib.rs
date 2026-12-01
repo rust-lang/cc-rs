@@ -5115,6 +5115,7 @@ impl Build {
         ("i686-unknown-netbsd", "i486--netbsdelf"),
         ("i686-uwp-windows-gnu", "i686-w64-mingw32"),
         ("loongarch64-unknown-linux-gnu", "loongarch64-linux-gnu"),
+        ("loongarch64-unknown-linux-musl", "loongarch64-linux-musl"),
         ("m68k-unknown-linux-gnu", "m68k-linux-gnu"),
         ("mips-unknown-linux-gnu", "mips-linux-gnu"),
         ("mips-unknown-linux-musl", "mips-linux-musl"),
@@ -5135,9 +5136,13 @@ impl Build {
         ("powerpc-unknown-helenos", "ppc-helenos"),
         ("powerpc-unknown-linux-gnu", "powerpc-linux-gnu"),
         ("powerpc-unknown-linux-gnuspe", "powerpc-linux-gnuspe"),
+        ("powerpc-unknown-linux-musl", "powerpc-linux-musl"),
+        ("powerpc-unknown-linux-muslspe", "powerpc-linux-muslspe"),
         ("powerpc-unknown-netbsd", "powerpc--netbsd"),
         ("powerpc64-unknown-linux-gnu", "powerpc64-linux-gnu"),
+        ("powerpc64-unknown-linux-musl", "powerpc64-linux-musl"),
         ("powerpc64le-unknown-linux-gnu", "powerpc64le-linux-gnu"),
+        ("powerpc64le-unknown-linux-musl", "powerpc64le-linux-musl"),
         ("riscv32gc-unknown-linux-gnu", "riscv32-linux-gnu"),
         ("riscv32gc-unknown-linux-musl", "riscv32-linux-musl"),
         ("riscv32imac-esp-espidf", "riscv32-esp-elf"),
@@ -5147,6 +5152,7 @@ impl Build {
         ("riscv64gc-unknown-linux-musl", "riscv64-linux-musl"),
         ("riscv64gc-unknown-netbsd", "riscv64--netbsd"),
         ("s390x-unknown-linux-gnu", "s390x-linux-gnu"),
+        ("s390x-unknown-linux-musl", "s390x-linux-musl"),
         ("sparc-unknown-linux-gnu", "sparc-linux-gnu"),
         ("sparc64-unknown-helenos", "sparc64-helenos"),
         ("sparc64-unknown-linux-gnu", "sparc64-linux-gnu"),
@@ -6316,6 +6322,27 @@ mod tests {
     fn gnu_prefixes_are_sorted() {
         // `prefix_for_target` searches them by bisection.
         assert!(Build::GNU_PREFIXES.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn gnu_prefixes_musl_targets() {
+        // Several musl targets had a GNU entry but no musl counterpart,
+        // causing cc to fall back to an empty prefix. They must resolve to
+        // the canonical `<arch>-linux-musl` toolchain prefix.
+        for (target, prefix) in [
+            ("loongarch64-unknown-linux-musl", "loongarch64-linux-musl"),
+            ("powerpc-unknown-linux-musl", "powerpc-linux-musl"),
+            ("powerpc-unknown-linux-muslspe", "powerpc-linux-muslspe"),
+            ("powerpc64-unknown-linux-musl", "powerpc64-linux-musl"),
+            ("powerpc64le-unknown-linux-musl", "powerpc64le-linux-musl"),
+            ("s390x-unknown-linux-musl", "s390x-linux-musl"),
+        ] {
+            assert_eq!(
+                lookup_sorted(Build::GNU_PREFIXES, target),
+                Some(prefix),
+                "target {target}"
+            );
+        }
     }
 
     #[test]
