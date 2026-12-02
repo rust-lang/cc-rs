@@ -5513,6 +5513,50 @@ fn reproducible_codeview_disabled_by_default() {
         .any(|arg| arg.starts_with("-object-file-name=")));
 }
 #[test]
+fn clang_msvc_object_has_no_timestamp() {
+    for (target, expected) in [
+        ("x86_64-pc-windows-msvc", true),
+        ("aarch64-pc-windows-msvc", true),
+        ("x86_64-pc-windows-gnu", false),
+        ("x86_64-pc-windows-gnullvm", false),
+        ("x86_64-unknown-linux-gnu", false),
+    ] {
+        let test = Test::clang();
+        test.gcc()
+            .compiler(test.td.path().join("clang"))
+            .target(target)
+            .host(target)
+            .file("foo.c")
+            .try_compile_intermediates()
+            .unwrap();
+
+        let cmd = test.cmd(0);
+        cmd.must_not_have("-Brepro");
+        assert_eq!(
+            cmd.args
+                .iter()
+                .any(|arg| arg == "-mno-incremental-linker-compatible"),
+            expected,
+            "{target}",
+        );
+    }
+
+    let test = Test::msvc();
+    test.shim("clang-cl.exe");
+    for compiler in ["cl", "clang-cl.exe"] {
+        test.gcc()
+            .compiler(test.td.path().join(compiler))
+            .file("foo.c")
+            .compile("foo");
+    }
+    for i in [0, 2] {
+        test.cmd(i)
+            .must_have("-Brepro")
+            .must_not_have("-mno-incremental-linker-compatible");
+    }
+}
+
+#[test]
 fn explicit_source_remap_clang_cl() {
     let mut test = Test::msvc();
     test.shim("clang-cl.exe");

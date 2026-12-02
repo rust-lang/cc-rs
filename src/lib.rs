@@ -3229,6 +3229,13 @@ impl Build {
         // Target flags
         match cmd.family {
             ToolFamily::Clang { .. } => {
+                if target.env == "msvc" {
+                    // Clang's spelling of MSVC's `-Brepro` (see below): avoid
+                    // putting a timestamp into the COFF object, which clang
+                    // does by default for MSVC targets.
+                    cmd.push_cc_str("-mno-incremental-linker-compatible");
+                }
+
                 if !(cmd.has_internal_target_arg
                     || (target.os == "android"
                         && android_clang_compiler_uses_target_arg_internally(&cmd.path)))
