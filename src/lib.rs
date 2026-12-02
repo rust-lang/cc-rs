@@ -1162,14 +1162,14 @@ impl Build {
         self
     }
 
-    /// Normalize build-directory-dependent `CodeView` records emitted by clang-cl.
+    /// Normalize build-directory-dependent `CodeView` records emitted by Clang.
     ///
     /// Uses the generated object's filename for the `CodeView` object-name record,
     /// omits the embedded compiler command line, and sets the debug compilation
     /// directory to `.`.
     ///
-    /// This option is disabled by default and currently applies only to
-    /// clang-cl compilation of C and C++ sources.
+    /// This option is disabled by default. It applies to C and C++ sources
+    /// compiled with clang-cl or with plain clang targeting the MSVC ABI.
     ///
     /// Source paths embedded in debug information or predefined macros must
     /// still be remapped separately.
@@ -2694,7 +2694,8 @@ impl Build {
                 is_arm,
             },
         );
-        if compiler.is_like_clang_cl()
+        let supports_codeview = compiler.is_like_clang_cl() || (compiler.is_like_clang() && msvc);
+        if supports_codeview
             && !is_asm
             && !self.cuda
             && self
@@ -2713,8 +2714,10 @@ impl Build {
 
             cmd.arg("-Xclang");
             cmd.arg(name_flag);
-            cmd.arg("/clang:-gno-codeview-command-line");
-            cmd.arg("/clang:-fdebug-compilation-dir=.");
+            // Both drivers accept -Xclang. Forward the flags directly so the
+            // driver doesn't warn about an unused argument with debug info off.
+            cmd.args(["-Xclang", "-gno-codeview-command-line"]);
+            cmd.args(["-Xclang", "-fdebug-compilation-dir=."]);
         }
 
         // armasm and armasm64 don't require -c option
