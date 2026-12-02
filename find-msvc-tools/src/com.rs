@@ -13,7 +13,6 @@ use crate::{
     },
 };
 use std::{
-    convert::TryInto,
     ffi::OsString,
     ops::Deref,
     os::windows::ffi::OsStringExt,
@@ -22,7 +21,7 @@ use std::{
 };
 
 pub fn initialize() -> Result<(), HRESULT> {
-    let err = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED.try_into().unwrap()) };
+    let err = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as _) };
     if err != S_OK && err != S_FALSE {
         // S_FALSE just means COM is already initialized
         Err(err)
