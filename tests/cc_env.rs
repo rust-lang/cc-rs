@@ -400,6 +400,32 @@ fn build_for_host_honors_host_and_host_target_env() {
 }
 
 #[test]
+fn build_for_host_honors_unsuffixed_env_for_native_builds() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut build = cc::Build::new();
+    build
+        .set_envs_snapshot([
+            ("OPT_LEVEL", "1"),
+            ("HOST", target),
+            ("TARGET", target),
+            ("CC", "my-native-cc"),
+            ("CFLAGS", "-Dfrom-native-cflags"),
+            ("TARGET_CC", "my-target-cc"),
+            ("TARGET_CFLAGS", "-Dfrom-target-cflags"),
+        ])
+        .build_for_host(true);
+
+    let compiler = build.get_compiler();
+    assert_eq!(compiler.path(), Path::new("my-native-cc"));
+    assert!(compiler
+        .args()
+        .contains(&OsString::from("-Dfrom-native-cflags")));
+    assert!(!compiler
+        .args()
+        .contains(&OsString::from("-Dfrom-target-cflags")));
+}
+
+#[test]
 fn build_for_host_skips_cargo_target_flags() {
     let target = "x86_64-unknown-linux-gnu";
 

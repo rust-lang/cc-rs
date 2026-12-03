@@ -195,7 +195,8 @@
 //!   1. `<var>_<target>` - for example, `CC_x86_64-unknown-linux-gnu` or `CC_thumbv8m.main-none-eabi`
 //!   2. `<var>_<target_with_underscores>` - for example, `CC_x86_64_unknown_linux_gnu` or `CC_thumbv8m_main_none_eabi` (both dashes and periods are replaced)
 //!   3. `<build-kind>_<var>` - for example, `HOST_CC` or `TARGET_CFLAGS`
-//!   4. `<var>` - a plain `CC`, `AR` as above (ignored when [`Build::build_for_host`] is enabled).
+//!   4. `<var>` - a plain `CC`, `AR` as above (ignored by [`Build::build_for_host`]
+//!      when Cargo's target differs from the host).
 //!
 //! For the flags variables, every form that is set is used, in the reverse of
 //! this order, so the more specific flags come last. The other variables listed
@@ -1520,12 +1521,12 @@ impl Build {
     /// Cargo's `TARGET`.
     ///
     /// When enabled, the host triple (from [`Build::host`] or the `HOST`
-    /// environment variable) is used as the compilation target, and unsuffixed
-    /// environment variables such as `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`,
-    /// `CPPFLAGS`, `AR`, `ARFLAGS`, `RANLIB`, and `RANLIBFLAGS` are ignored
-    /// along with `TARGET_*` variables. Host-specific variables such as
-    /// `HOST_CC`, `HOST_CFLAGS`, and `<var>_<host>` are still honored, as are
-    /// explicit builder methods like [`Build::compiler`].
+    /// environment variable) is used as the compilation target. `TARGET_*`
+    /// variables are ignored. Unsuffixed variables such as `CC`, `CFLAGS`, and
+    /// `AR` are only used when Cargo's `TARGET` matches the host.
+    /// Host-specific variables such as `HOST_CC`, `HOST_CFLAGS`, and
+    /// `<var>_<host>` are still honored, as are explicit builder methods like
+    /// [`Build::compiler`].
     ///
     /// This is useful when cross-compiling and a build script needs to compile
     /// a helper program to run on the host, where unsuffixed `CC` or `CFLAGS`
@@ -5360,19 +5361,11 @@ impl Build {
     }
 
     fn get_target(&self) -> Result<TargetInfo<'_>, Error> {
-        let explicit_target = if self.build_for_host {
-            Some(self.get_host()?)
+        let target = self.get_raw_target()?;
+        if Some(OsStr::new(target)) == self.get_cargo_env("TARGET") {
+            self.env.inherited().cargo_target()
         } else {
-            self.target.as_deref()
-        };
-        match explicit_target {
-            Some(t) if Some(OsStr::new(t)) != self.get_cargo_env("TARGET") => {
-                TargetInfo::from_rustc_target(t)
-            }
-            // Fetch target information from environment if not set, or if the
-            // target was the same as the TARGET environment variable, in
-            // case the user did `build.target(&env::var("TARGET").unwrap())`.
-            _ => self.env.inherited().cargo_target(),
+            TargetInfo::from_rustc_target(target)
         }
     }
 
@@ -5680,7 +5673,7 @@ impl Build {
         envs.push(format!("{env}_{target}"));
         envs.push(format!("{env}_{target_u}"));
         envs.push(format!("{kind}_{env}"));
-        if !self.build_for_host {
+        if !self.build_for_host || Some(OsStr::new(target)) == self.get_cargo_env("TARGET") {
             envs.push(env.to_string());
         }
         Ok(envs)
