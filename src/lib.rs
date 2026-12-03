@@ -1534,10 +1534,16 @@ impl Build {
     /// # Example
     ///
     /// ```no_run
-    /// cc::Build::new()
+    /// let status = cc::Build::new()
     ///     .build_for_host(true)
-    ///     .file("src/host_tool.c")
-    ///     .compile("host_tool");
+    ///     .get_compiler()
+    ///     .to_command()
+    ///     .arg("src/host_tool.c")
+    ///     .arg("-o")
+    ///     .arg("host_tool")
+    ///     .status()
+    ///     .unwrap();
+    /// assert!(status.success());
     /// ```
     pub fn build_for_host(&mut self, host: bool) -> &mut Build {
         self.build_for_host = host;

@@ -401,20 +401,50 @@ fn build_for_host_honors_host_and_host_target_env() {
 
 #[test]
 fn build_for_host_skips_cargo_target_flags() {
-    let mut build = cc::Build::new();
-    build
-        .set_envs_snapshot([
-            ("OPT_LEVEL", "1"),
-            ("HOST", "x86_64-unknown-linux-gnu"),
-            ("TARGET", "x86_64-unknown-linux-gnu"),
-            ("CARGO_CFG_TARGET_FEATURE", "crt-static"),
-            ("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto"),
-        ])
-        .build_for_host(true);
+    let target = "x86_64-unknown-linux-gnu";
 
-    let compiler = build.get_compiler();
-    assert!(!compiler.args().contains(&OsString::from("-static")));
-    assert!(!compiler.args().contains(&OsString::from("-flto=thin")));
+    // Clang shim: CARGO_ENCODED_RUSTFLAGS (-Clinker-plugin-lto -> -flto=thin)
+    // is inherited when host mode is off and omitted when host mode is on.
+    {
+        let mut clang_test = Test::clang();
+        clang_test.env.set("HOST", target);
+        clang_test.env.set("TARGET", target);
+        clang_test.env.set("HOST_CC", "clang");
+        clang_test
+            .env
+            .set("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto");
+
+        let clang_target = clang_test.gcc().target(target).host(target).get_compiler();
+        assert!(clang_target.args().contains(&OsString::from("-flto=thin")));
+
+        let clang_host = clang_test
+            .gcc()
+            .target(target)
+            .host(target)
+            .build_for_host(true)
+            .get_compiler();
+        assert!(!clang_host.args().contains(&OsString::from("-flto=thin")));
+    }
+
+    // GNU shim: CARGO_CFG_TARGET_FEATURE (crt-static -> -static) is inherited
+    // when host mode is off and omitted when host mode is on.
+    {
+        let mut gnu_test = Test::gnu();
+        gnu_test.env.set("HOST", target);
+        gnu_test.env.set("TARGET", target);
+        gnu_test.env.set("CARGO_CFG_TARGET_FEATURE", "crt-static");
+
+        let gnu_target = gnu_test.gcc().target(target).host(target).get_compiler();
+        assert!(gnu_target.args().contains(&OsString::from("-static")));
+
+        let gnu_host = gnu_test
+            .gcc()
+            .target(target)
+            .host(target)
+            .build_for_host(true)
+            .get_compiler();
+        assert!(!gnu_host.args().contains(&OsString::from("-static")));
+    }
 }
 
 #[test]
