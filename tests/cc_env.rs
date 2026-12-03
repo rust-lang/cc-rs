@@ -284,3 +284,167 @@ fn env_var_alternatives_override() {
     let compiler = test.gcc().target("thumbv8m.main-none-eabi").get_compiler();
     assert_eq!(compiler.path(), Path::new(&compiler5));
 }
+
+#[test]
+fn build_for_host_ignores_unsuffixed_and_target_env() {
+    let base_env = [
+        ("OPT_LEVEL", "1"),
+        ("HOST", "x86_64-unknown-linux-gnu"),
+        ("TARGET", "aarch64-unknown-linux-gnu"),
+        ("CC", "my-cc-only-for-aarch64"),
+        ("TARGET_CC", "my-target-cc"),
+        ("CFLAGS", "-Dfrom-unsuffixed-cflags"),
+        ("TARGET_CFLAGS", "-Dfrom-target-cflags"),
+        ("AR", "my-target-ar"),
+        ("TARGET_AR", "my-target-ar-2"),
+    ];
+
+    let mut target_cc = cc::Build::new();
+    target_cc.set_envs_snapshot(base_env);
+    assert_eq!(target_cc.get_compiler().path(), Path::new("my-target-cc"));
+
+    // Without TARGET_CC, unsuffixed CC is used for target, but ignored for host.
+    let mut target_cc_unsuffixed = cc::Build::new();
+    target_cc_unsuffixed.set_envs_snapshot([
+        ("OPT_LEVEL", "1"),
+        ("HOST", "x86_64-unknown-linux-gnu"),
+        ("TARGET", "aarch64-unknown-linux-gnu"),
+        ("CC", "my-cc-only-for-aarch64"),
+    ]);
+    assert_eq!(
+        target_cc_unsuffixed.get_compiler().path(),
+        Path::new("my-cc-only-for-aarch64")
+    );
+
+    let mut host_cc = target_cc_unsuffixed.clone();
+    host_cc.build_for_host(true);
+    let host_compiler = host_cc.get_compiler();
+    assert_eq!(host_compiler.path(), Path::new("cc"));
+
+    // With both CC/TARGET_CC and CFLAGS/TARGET_CFLAGS set, build_for_host ignores them all.
+    let mut host_build = cc::Build::new();
+    host_build.set_envs_snapshot(base_env).build_for_host(true);
+    let compiler = host_build.get_compiler();
+    assert_eq!(compiler.path(), Path::new("cc"));
+    let args: Vec<_> = compiler.args().iter().collect();
+    assert!(!args.contains(&&OsString::from("-Dfrom-unsuffixed-cflags")));
+    assert!(!args.contains(&&OsString::from("-Dfrom-target-cflags")));
+    assert_ne!(
+        host_build.get_archiver().get_program(),
+        OsStr::new("my-target-ar")
+    );
+    assert_ne!(
+        host_build.get_archiver().get_program(),
+        OsStr::new("my-target-ar-2")
+    );
+}
+
+#[test]
+fn build_for_host_honors_host_and_host_target_env() {
+    let mut build = cc::Build::new();
+    build
+        .set_envs_snapshot([
+            ("OPT_LEVEL", "1"),
+            ("HOST", "x86_64-unknown-linux-gnu"),
+            ("TARGET", "aarch64-unknown-linux-gnu"),
+            ("CC", "my-cc-only-for-aarch64"),
+            ("TARGET_CC", "my-target-cc"),
+            ("HOST_CC", "host-cc"),
+            ("CFLAGS", "-Dfrom-unsuffixed-cflags"),
+            ("TARGET_CFLAGS", "-Dfrom-target-cflags"),
+            ("HOST_CFLAGS", "-Dfrom-host-cflags"),
+            ("AR", "my-target-ar"),
+            ("HOST_AR", "my-host-ar"),
+        ])
+        .build_for_host(true);
+
+    let compiler = build.get_compiler();
+    assert_eq!(compiler.path(), Path::new("host-cc"));
+    assert!(compiler
+        .args()
+        .contains(&OsString::from("-Dfrom-host-cflags")));
+    assert!(!compiler
+        .args()
+        .contains(&OsString::from("-Dfrom-unsuffixed-cflags")));
+    assert!(!compiler
+        .args()
+        .contains(&OsString::from("-Dfrom-target-cflags")));
+    assert_eq!(build.get_archiver().get_program(), OsStr::new("my-host-ar"));
+
+    // CC_<host_u> overrides HOST_CC.
+    let mut build_u = cc::Build::new();
+    build_u
+        .set_envs_snapshot([
+            ("OPT_LEVEL", "1"),
+            ("HOST", "x86_64-unknown-linux-gnu"),
+            ("TARGET", "aarch64-unknown-linux-gnu"),
+            ("HOST_CC", "host-cc"),
+            ("CC_x86_64_unknown_linux_gnu", "host-u-cc"),
+        ])
+        .build_for_host(true);
+    assert_eq!(build_u.get_compiler().path(), Path::new("host-u-cc"));
+
+    // CC_<host> overrides CC_<host_u>.
+    let mut build_dash = cc::Build::new();
+    build_dash
+        .set_envs_snapshot([
+            ("OPT_LEVEL", "1"),
+            ("HOST", "x86_64-unknown-linux-gnu"),
+            ("TARGET", "aarch64-unknown-linux-gnu"),
+            ("HOST_CC", "host-cc"),
+            ("CC_x86_64_unknown_linux_gnu", "host-u-cc"),
+            ("CC_x86_64-unknown-linux-gnu", "host-dash-cc"),
+        ])
+        .build_for_host(true);
+    assert_eq!(build_dash.get_compiler().path(), Path::new("host-dash-cc"));
+}
+
+#[test]
+fn build_for_host_skips_cargo_target_flags() {
+    let mut build = cc::Build::new();
+    build
+        .set_envs_snapshot([
+            ("OPT_LEVEL", "1"),
+            ("HOST", "x86_64-unknown-linux-gnu"),
+            ("TARGET", "x86_64-unknown-linux-gnu"),
+            ("CARGO_CFG_TARGET_FEATURE", "crt-static"),
+            ("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto"),
+        ])
+        .build_for_host(true);
+
+    let compiler = build.get_compiler();
+    assert!(!compiler.args().contains(&OsString::from("-static")));
+    assert!(!compiler.args().contains(&OsString::from("-flto=thin")));
+}
+
+#[test]
+fn build_for_host_allows_explicit_compiler_and_toggle() {
+    let mut build = cc::Build::new();
+    build
+        .set_envs_snapshot([
+            ("OPT_LEVEL", "1"),
+            ("HOST", "x86_64-unknown-linux-gnu"),
+            ("TARGET", "aarch64-unknown-linux-gnu"),
+            ("CC", "my-cc-only-for-aarch64"),
+        ])
+        .target("aarch64-unknown-linux-gnu")
+        .build_for_host(true);
+
+    // build_for_host(true) overrides target and ignores CC without panicking.
+    assert_eq!(build.get_compiler().path(), Path::new("cc"));
+
+    // Explicit compiler still works when build_for_host(true) is enabled.
+    let mut with_compiler = build.clone();
+    with_compiler.compiler("my-explicit-host-cc");
+    assert_eq!(
+        with_compiler.get_compiler().path(),
+        Path::new("my-explicit-host-cc")
+    );
+
+    // Toggling build_for_host(false) restores target behavior.
+    build.build_for_host(false);
+    assert_eq!(
+        build.get_compiler().path(),
+        Path::new("my-cc-only-for-aarch64")
+    );
+}

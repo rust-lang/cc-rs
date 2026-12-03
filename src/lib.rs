@@ -195,7 +195,7 @@
 //!   1. `<var>_<target>` - for example, `CC_x86_64-unknown-linux-gnu` or `CC_thumbv8m.main-none-eabi`
 //!   2. `<var>_<target_with_underscores>` - for example, `CC_x86_64_unknown_linux_gnu` or `CC_thumbv8m_main_none_eabi` (both dashes and periods are replaced)
 //!   3. `<build-kind>_<var>` - for example, `HOST_CC` or `TARGET_CFLAGS`
-//!   4. `<var>` - a plain `CC`, `AR` as above.
+//!   4. `<var>` - a plain `CC`, `AR` as above (ignored when [`Build::build_for_host`] is enabled).
 //!
 //! For the flags variables, every form that is set is used, in the reverse of
 //! this order, so the more specific flags come last. The other variables listed
@@ -515,6 +515,7 @@ struct CompilerFlag {
     compiler: Box<Path>,
     target: Option<Arc<str>>,
     host: Option<Arc<str>>,
+    build_for_host: bool,
     cpp: bool,
     cuda: bool,
     /// Whether `compiler` is the nvcc that cc found itself (`Tool::cuda`),
@@ -604,6 +605,7 @@ pub struct Build {
     ///
     /// Try to not access this directly, and instead prefer `cfg!(...)`.
     host: Option<Arc<str>>,
+    build_for_host: bool,
     out_dir: Option<Arc<Path>>,
     opt_level: Option<Arc<str>>,
     debug: Option<Arc<str>>,
@@ -754,6 +756,7 @@ impl Build {
             std: None,
             target: None,
             host: None,
+            build_for_host: false,
             out_dir: None,
             opt_level: None,
             debug: None,
@@ -1513,6 +1516,34 @@ impl Build {
         self
     }
 
+    /// Configures whether this build targets the host platform rather than
+    /// Cargo's `TARGET`.
+    ///
+    /// When enabled, the host triple (from [`Build::host`] or the `HOST`
+    /// environment variable) is used as the compilation target, and unsuffixed
+    /// environment variables such as `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`,
+    /// `CPPFLAGS`, `AR`, `ARFLAGS`, `RANLIB`, and `RANLIBFLAGS` are ignored
+    /// along with `TARGET_*` variables. Host-specific variables such as
+    /// `HOST_CC`, `HOST_CFLAGS`, and `<var>_<host>` are still honored, as are
+    /// explicit builder methods like [`Build::compiler`].
+    ///
+    /// This is useful when cross-compiling and a build script needs to compile
+    /// a helper program to run on the host, where unsuffixed `CC` or `CFLAGS`
+    /// may point to the cross-compilation toolchain.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// cc::Build::new()
+    ///     .build_for_host(true)
+    ///     .file("src/host_tool.c")
+    ///     .compile("host_tool");
+    /// ```
+    pub fn build_for_host(&mut self, host: bool) -> &mut Build {
+        self.build_for_host = host;
+        self
+    }
+
     /// Configures the optimization level of the generated object files.
     ///
     /// This option is automatically scraped from the `OPT_LEVEL` environment
@@ -1983,9 +2014,10 @@ impl Build {
     ///
     /// Note: Once computed, the result of this call is cached, and the cache
     /// is shared with clones of this `Build`. It is reused for the same
-    /// compiler, flag, target, host, language, environment, [`Build::ccbin`]
-    /// and [`Build::prefer_clang_cl_over_msvc`]. An nvcc set with
-    /// [`Build::compiler`] doesn't share answers with one that cc finds.
+    /// compiler, flag, target, host, [`Build::build_for_host`], language,
+    /// environment, [`Build::ccbin`] and [`Build::prefer_clang_cl_over_msvc`].
+    /// An nvcc set with [`Build::compiler`] doesn't share answers with one
+    /// that cc finds.
     pub fn is_flag_supported(&self, flag: impl AsRef<OsStr>) -> Result<bool, Error> {
         self.is_flag_supported_inner(
             flag.as_ref(),
@@ -2084,6 +2116,7 @@ impl Build {
             compiler: tool.path().into(),
             target: self.target.clone(),
             host: self.host.clone(),
+            build_for_host: self.build_for_host,
             cpp: self.cpp,
             cuda: self.cuda,
             found_nvcc: tool.cuda,
@@ -2146,6 +2179,7 @@ impl Build {
                 .cuda(self.cuda)
                 .ccbin(self.ccbin)
                 .prefer_clang_cl_over_msvc(self.prefer_clang_cl_over_msvc)
+                .build_for_host(self.build_for_host)
                 .out_dir(&*probe.dir)
                 .inherit_rustflags(false)
                 .inherit_trim_paths(false)
@@ -5316,8 +5350,13 @@ impl Build {
     }
 
     fn get_target(&self) -> Result<TargetInfo<'_>, Error> {
-        match &self.target {
-            Some(t) if Some(OsStr::new(&**t)) != self.get_cargo_env("TARGET") => {
+        let explicit_target = if self.build_for_host {
+            Some(self.get_host()?)
+        } else {
+            self.target.as_deref()
+        };
+        match explicit_target {
+            Some(t) if Some(OsStr::new(t)) != self.get_cargo_env("TARGET") => {
                 TargetInfo::from_rustc_target(t)
             }
             // Fetch target information from environment if not set, or if the
@@ -5329,9 +5368,13 @@ impl Build {
 
     /// Returns true if this build configuration is targeting Cargo's `TARGET`.
     ///
-    /// When `target` is overridden to something else (e.g., `HOST`), Cargo's
-    /// `CARGO_CFG_*` target-feature environment variables do not apply.
+    /// When `target` is overridden to something else (e.g., `HOST`) or
+    /// [`Build::build_for_host`] is enabled, Cargo's `CARGO_CFG_*`
+    /// target-feature environment variables do not apply.
     fn is_cargo_target(&self) -> bool {
+        if self.build_for_host {
+            return false;
+        }
         match &self.target {
             Some(t) => Some(OsStr::new(&**t)) == self.get_cargo_env("TARGET"),
             None => true,
@@ -5339,9 +5382,13 @@ impl Build {
     }
 
     fn get_raw_target(&self) -> Result<&str, Error> {
-        match self.target.as_deref() {
-            Some(t) => Ok(t),
-            None => self.get_cargo_env_str("TARGET"),
+        if self.build_for_host {
+            self.get_host()
+        } else {
+            match self.target.as_deref() {
+                Some(t) => Ok(t),
+                None => self.get_cargo_env_str("TARGET"),
+            }
         }
     }
 
@@ -5609,7 +5656,7 @@ impl Build {
     }
 
     /// The list of environment variables to check for a given env, in order of priority.
-    fn target_envs(&self, env: &str) -> Result<[String; 4], Error> {
+    fn target_envs(&self, env: &str) -> Result<Vec<String>, Error> {
         let target = self.get_raw_target()?;
         let kind = if self.get_is_cross_compile()? {
             "TARGET"
@@ -5619,12 +5666,14 @@ impl Build {
         // A `&str` pattern, like the others, rather than another instance.
         let target_u = target.replace("-", "_").replace(".", "_");
 
-        Ok([
-            format!("{env}_{target}"),
-            format!("{env}_{target_u}"),
-            format!("{kind}_{env}"),
-            env.to_string(),
-        ])
+        let mut envs = Vec::with_capacity(4);
+        envs.push(format!("{env}_{target}"));
+        envs.push(format!("{env}_{target_u}"));
+        envs.push(format!("{kind}_{env}"));
+        if !self.build_for_host {
+            envs.push(env.to_string());
+        }
+        Ok(envs)
     }
 
     /// Get a single-valued environment variable with target variants.
