@@ -1531,6 +1531,10 @@ impl Build {
     /// a helper program to run on the host, where unsuffixed `CC` or `CFLAGS`
     /// may point to the cross-compilation toolchain.
     ///
+    /// [`Build::compile`] still emits Cargo link directives by default. Use
+    /// [`cargo_metadata(false)`](Build::cargo_metadata) when building a library
+    /// for a host tool that Cargo should not link into the target crate.
+    ///
     /// # Example
     ///
     /// ```no_run
