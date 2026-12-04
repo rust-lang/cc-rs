@@ -592,6 +592,7 @@ pub struct Build {
     no_default_flags: bool,
     files: Vec<Arc<Path>>,
     source_root: Option<Arc<Path>>,
+    trim_paths_roots: Vec<(Arc<Path>, Arc<Path>)>,
     source_path_remaps: Vec<(Arc<Path>, Arc<Path>)>,
     cpp: bool,
     cpp_link_stdlib: Option<Option<Arc<str>>>,
@@ -744,6 +745,7 @@ impl Build {
             no_default_flags: false,
             files: Vec::new(),
             source_root: None,
+            trim_paths_roots: Vec::new(),
             source_path_remaps: Vec::new(),
             shared_flag: None,
             static_flag: None,
@@ -1116,6 +1118,52 @@ impl Build {
         self
     }
 
+    /// Add a source-path mapping to Cargo's inherited trim-paths rules.
+    ///
+    /// This is useful for external source trees not covered by Cargo's
+    /// own mappings. The mapping uses the same remapping scopes as Cargo
+    /// and has no effect when trim-paths inheritance is disabled or when
+    /// the selected scope does not remap paths in C/C++.
+    ///
+    /// Like [`Build::remap_source_path`], the prefixes are passed to the
+    /// compiler as-is. For identical source prefixes, these mappings
+    /// override Cargo's mappings, and the last registration wins.
+    /// Mappings from [`Build::remap_source_path`] take precedence over both.
+    ///
+    /// Distinct source prefixes should not overlap, since compilers differ
+    /// in how they resolve overlapping prefix-map rules.
+    ///
+    /// Unlike [`Build::source_root`], this does not change object filenames.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// cc::Build::new()
+    ///     .trim_paths_root("/external/compiler-rt", ".")
+    ///     .file("/external/compiler-rt/lib/builtins/absvdi2.c")
+    ///     .compile("compiler-rt");
+    /// ```
+    pub fn trim_paths_root<P: AsRef<Path>, Q: AsRef<Path>>(
+        &mut self,
+        from: P,
+        to: Q,
+    ) -> &mut Build {
+        let from = from.as_ref();
+        let to = to.as_ref();
+        assert!(
+            !from.as_os_str().is_empty(),
+            "trim-paths source prefix must not be empty"
+        );
+        assert!(
+            !from.as_os_str().to_string_lossy().contains('='),
+            "trim-paths source prefix must not contain '=': {}",
+            from.display()
+        );
+
+        self.trim_paths_roots.push((from.into(), to.into()));
+        self
+    }
+
     /// Remap a source-path prefix in C/C++ debug information and macros.
     ///
     /// `from` is the prefix to replace, and `to` is its replacement.
@@ -1148,6 +1196,10 @@ impl Build {
     ///
     /// Native MSVC does not support these flags, so no remapping is applied
     /// for that compiler.
+    ///
+    /// For identical source prefixes, these mappings override inherited
+    /// trim-paths mappings, and the last registration wins.
+    /// Distinct overlapping prefixes remain compiler-dependent.
     ///
     /// This is independent of `source_root`, which controls object filenames.
     pub fn remap_source_path<P: AsRef<Path>, Q: AsRef<Path>>(
@@ -3012,13 +3064,7 @@ impl Build {
             self.add_inherited_rustflags(&mut cmd, &target, &mut flag_support_key)?;
         }
 
-        // Add path remap flags inherited from cargo's `-Ztrim-paths`.
-        if self.inherit_trim_paths {
-            self.add_trim_paths_flags(&mut cmd, &target, &mut flag_support_key)?;
-        }
-
-        // Add explicit source-path remappings configured by the caller.
-        self.add_source_path_remap_flags(&mut cmd, &target, &mut flag_support_key)?;
+        self.add_path_remap_flags(&mut cmd, &target, &mut flag_support_key)?;
 
         // Set flags configured in the builder (do this second-to-last, to allow these to override
         // everything above).
@@ -3660,6 +3706,33 @@ impl Build {
         Ok(())
     }
 
+    /// Extract the source prefix without losing non-Unicode path data.
+    fn prefix_map_source(mapping: &OsStr) -> Option<OsString> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+            let bytes = mapping.as_bytes();
+            let pos = bytes.iter().position(|&b| b == b'=')?;
+            Some(OsString::from_vec(bytes[..pos].to_vec()))
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+            let wide: Vec<_> = mapping.encode_wide().collect();
+            let pos = wide.iter().position(|&c| c == b'=' as u16)?;
+            Some(OsString::from_wide(&wide[..pos]))
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        {
+            let (from, _) = mapping.to_str()?.split_once('=')?;
+            Some(OsString::from(from))
+        }
+    }
+
     /// Append supported prefix-map options for a `from=to` mapping.
     ///
     /// The caller is responsible for checking flag support.
@@ -3692,34 +3765,6 @@ impl Build {
         }
     }
 
-    /// Add explicit caller-provided path remappings.
-    fn add_source_path_remap_flags(
-        &self,
-        cmd: &mut Tool,
-        target: &TargetInfo<'_>,
-        flag_support_key: &mut Option<CompilerFlag>,
-    ) -> Result<(), Error> {
-        if self.source_path_remaps.is_empty() || (cmd.is_like_msvc() && !cmd.is_like_clang_cl()) {
-            return Ok(());
-        }
-
-        let macro_supported =
-            self.probe_prefix_map_flag(PrefixMapFlag::Macro, cmd, target, flag_support_key);
-        let debug_supported =
-            self.probe_prefix_map_flag(PrefixMapFlag::Debug, cmd, target, flag_support_key);
-
-        for (from, to) in &self.source_path_remaps {
-            Self::push_prefix_map_flags(
-                cmd,
-                &[from.as_os_str(), OsStr::new("="), to.as_os_str()],
-                macro_supported,
-                debug_supported,
-            );
-        }
-
-        Ok(())
-    }
-
     /// The CPU named by `-Ctarget-cpu`, if cc-rs [inherits rustflags](Build::inherit_rustflags),
     /// compiles for Cargo's target, and rustc is given one.
     fn rustc_target_cpu(&self) -> Option<&str> {
@@ -3746,73 +3791,91 @@ impl Build {
         }
     }
 
-    /// Translate cargo's `-Ztrim-paths` remap rules into compiler flags.
-    ///
-    /// [`trim-paths`]: https://doc.rust-lang.org/nightly/cargo/reference/unstable.html#profile-trim-paths-option
-    fn add_trim_paths_flags(
+    /// Add inherited and explicit path remappings.
+    fn add_path_remap_flags(
         &self,
         cmd: &mut Tool,
         target: &TargetInfo<'_>,
         flag_support_key: &mut Option<CompilerFlag>,
     ) -> Result<(), Error> {
-        // Native MSVC has no documented equivalent of the `-f*-prefix-map` flag family.
-        // clang-cl parses Clang driver options when wrapped in `/clang:`.
         if cmd.is_like_msvc() && !cmd.is_like_clang_cl() {
             return Ok(());
         }
-        let Some(scope) = self.get_cargo_env("CARGO_TRIM_PATHS_SCOPE") else {
-            return Ok(());
-        };
-        let Some(remap) = self.get_cargo_env("CARGO_TRIM_PATHS_REMAP") else {
-            return Ok(());
-        };
 
-        // * `macro` scope -> `-fmacro-prefix-map`
-        // * `object` scope -> `-fmacro-prefix-map` + `-fdebug-prefix-map`
-        // * `all` scope -> both
-        // * `diagnostics` and `none` scopes have no C equivalent
         let mut macro_scope = false;
-        let mut object_scope = false;
-        for scope in scope.to_string_lossy().split(',') {
-            match scope {
-                "all" => {
-                    macro_scope = true;
-                    object_scope = true;
-                    break;
+        let mut debug_scope = false;
+        let mut mappings = Vec::new();
+
+        if self.inherit_trim_paths {
+            if let (Some(scope), Some(remap)) = (
+                self.get_cargo_env("CARGO_TRIM_PATHS_SCOPE"),
+                self.get_cargo_env("CARGO_TRIM_PATHS_REMAP"),
+            ) {
+                for scope in scope.to_string_lossy().split(',') {
+                    match scope {
+                        "all" | "object" => {
+                            macro_scope = true;
+                            debug_scope = true;
+                        }
+                        "macro" => macro_scope = true,
+                        _ => {}
+                    }
                 }
-                // `__FILE__` and friends
-                "macro" => macro_scope = true,
-                // Everything embedded in object files.
-                // rustc defines this scope as macro + debuginfo.
-                // Both `__FILE__` strings and debug info end up in the object,
-                // so the C analogue must remap both as well.
-                "object" => {
-                    macro_scope = true;
-                    object_scope = true;
-                    break;
+
+                if macro_scope {
+                    for pair in env::split_paths(&remap) {
+                        if !pair.as_os_str().is_empty() {
+                            let source = Self::prefix_map_source(pair.as_os_str());
+                            mappings.push((source, pair.into_os_string(), false));
+                        }
+                    }
                 }
-                _ => {}
             }
         }
 
-        let macro_scope = macro_scope
-            && self.probe_prefix_map_flag(PrefixMapFlag::Macro, cmd, target, flag_support_key);
-        let object_scope = object_scope
-            && self.probe_prefix_map_flag(PrefixMapFlag::Debug, cmd, target, flag_support_key);
-
-        if !macro_scope && !object_scope {
-            return Ok(());
-        }
-
-        for pair in env::split_paths(&remap) {
-            let pair = pair.as_os_str();
-
-            if pair.is_empty() {
+        // Collect mappings in increasing order of precedence.
+        for (roots, explicit) in [
+            (&self.trim_paths_roots, false),
+            (&self.source_path_remaps, true),
+        ] {
+            if !explicit && !macro_scope {
                 continue;
             }
 
-            Self::push_prefix_map_flags(cmd, &[pair], macro_scope, object_scope);
+            for (from, to) in roots {
+                let source = from.as_os_str().to_os_string();
+                let mut mapping = source.clone();
+                mapping.push("=");
+                mapping.push(to.as_os_str());
+                mappings.push((Some(source), mapping, explicit));
+            }
         }
+
+        let explicit = !self.source_path_remaps.is_empty();
+        let macro_supported = (macro_scope || explicit)
+            && self.probe_prefix_map_flag(PrefixMapFlag::Macro, cmd, target, flag_support_key);
+        let debug_supported = (debug_scope || explicit)
+            && self.probe_prefix_map_flag(PrefixMapFlag::Debug, cmd, target, flag_support_key);
+
+        // Keep the last mapping for each identical source prefix, independent
+        // of how the compiler resolves duplicate prefix-map flags.
+        let mut seen = std::collections::HashSet::new();
+        mappings.reverse();
+        mappings.retain(|(source, _, _)| {
+            source
+                .as_ref()
+                .map_or(true, |source| seen.insert(source.clone()))
+        });
+
+        for (_, mapping, explicit) in mappings.into_iter().rev() {
+            Self::push_prefix_map_flags(
+                cmd,
+                &[mapping.as_os_str()],
+                macro_supported && (macro_scope || explicit),
+                debug_supported && (debug_scope || explicit),
+            );
+        }
+
         Ok(())
     }
 
