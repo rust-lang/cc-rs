@@ -1252,7 +1252,7 @@ mod impl_ {
     fn max_version(key: &RegistryKey) -> Option<(OsString, RegistryKey)> {
         let mut max_vers = 0;
         let mut max_key = None;
-        for subkey in key.iter().filter_map(|k| k.ok()) {
+        for subkey in key.iter().map_while(Result::ok) {
             let val = subkey
                 .to_str()
                 .and_then(|s| s.trim_start_matches('v').replace('.', "").parse().ok());
