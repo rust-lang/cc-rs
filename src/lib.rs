@@ -4072,28 +4072,63 @@ impl Build {
         // (`None` -> haven't probed yet)
         let mut deterministic_ar: Option<bool> = None;
 
-        let mut objs = objs
-            .chain(self.objects.iter().map(core::ops::Deref::deref))
-            .peekable();
+        let objs = objs.chain(self.objects.iter().map(core::ops::Deref::deref));
 
         // libtool can't add to an existing library, so it gets every object
         // in one call instead of in batches. See `assemble_libtool`.
-        let libtool = is_libtool(&self.try_get_archiver_and_flags()?.1);
+        let (_, program, _, any_args) = self.try_get_archiver_and_flags()?;
+        let libtool = is_libtool(&program);
+        let target = self.get_target()?;
+        let is_llvm_ar = program.file_name().map_or(false, |name| {
+            name.to_string_lossy().contains_ignore_ascii_case("llvm-ar")
+        });
+        let msvc_lib = target.env == "msvc" && !is_llvm_ar;
+
+        // lib.exe and llvm-lib name each member by the path they are given.
+        // Use relative paths for objects in the output directory, and batch
+        // those same paths so the output directory prefix does not affect
+        // batch boundaries for these objects.
+        // User-supplied archiver arguments or relative executable paths may
+        // depend on the original working directory.
+        let archive_dir = dst.parent().filter(|dir| {
+            !libtool
+                && msvc_lib
+                && dir.is_absolute()
+                && !any_args
+                && (program.is_absolute() || program.components().count() == 1)
+        });
+        let archive_paths = match archive_dir {
+            Some(dir) => Some((dir, env::current_dir()?)),
+            None => None,
+        };
+        let archive_paths = archive_paths
+            .as_ref()
+            .map(|(dir, current_dir)| (*dir, current_dir.as_path()));
+
         let mut libtool_objs = Vec::new();
         if libtool {
             libtool_objs.extend(objs);
             self.assemble_libtool(dst, &libtool_objs)?;
         } else {
+            let mut objs = objs
+                .map(|obj| Self::archive_object_arg(obj, archive_paths))
+                .peekable();
             let mut batch = Vec::new();
             while objs.peek().is_some() {
                 let mut remaining_len = 4000;
                 while let Some(path) =
                     objs.next_if(|peek| batch.is_empty() || peek.as_os_str().len() <= remaining_len)
                 {
-                    batch.push(path);
                     remaining_len = remaining_len.saturating_sub(path.as_os_str().len());
+                    batch.push(path);
                 }
-                self.assemble_progressive(dst, &batch, &mut deterministic_ar)?;
+                self.assemble_progressive(
+                    dst,
+                    &batch,
+                    &mut deterministic_ar,
+                    msvc_lib,
+                    archive_dir,
+                )?;
                 batch.clear();
             }
         }
@@ -4112,11 +4147,16 @@ impl Build {
                 objs.push(&dlink);
                 self.assemble_libtool(dst, &objs)?;
             } else {
-                self.assemble_progressive(dst, &[dlink.as_path()], &mut deterministic_ar)?;
+                self.assemble_progressive(
+                    dst,
+                    &[Self::archive_object_arg(&dlink, archive_paths)],
+                    &mut deterministic_ar,
+                    msvc_lib,
+                    archive_dir,
+                )?;
             }
         }
 
-        let target = self.get_target()?;
         if target.env == "msvc" {
             // The Rust compiler will look for libfoo.a and foo.lib, but the
             // MSVC linker will also be passed foo.lib, so be sure that both
@@ -4169,19 +4209,39 @@ impl Build {
         Ok(())
     }
 
+    fn archive_object_arg<'a>(
+        obj: &'a Path,
+        archive_paths: Option<(&Path, &Path)>,
+    ) -> Cow<'a, Path> {
+        if let Some((dir, current_dir)) = archive_paths {
+            if let Ok(relative) = obj.strip_prefix(dir) {
+                return Cow::Borrowed(relative);
+            }
+            // A relative object that exists from the current directory
+            // is passed by its absolute path. Any other name is passed
+            // as given, so the archiver looks for it in the folder it
+            // runs in and then along LIB, where it finds system libraries
+            // such as Ole32.lib.
+            if obj.is_relative() && obj.exists() {
+                return Cow::Owned(current_dir.join(obj));
+            }
+        }
+
+        Cow::Borrowed(obj)
+    }
+
     fn assemble_progressive(
         &self,
         dst: &Path,
-        objs: &[&Path],
+        objs: &[Cow<'_, Path>],
         deterministic_ar: &mut Option<bool>,
+        msvc_lib: bool,
+        archive_dir: Option<&Path>,
     ) -> Result<(), Error> {
-        let target = self.get_target()?;
+        let (mut cmd, _, any_flags, _) = self.try_get_archiver_and_flags()?;
+        let objs = objs.iter().map(|obj| obj.as_os_str());
 
-        let (mut cmd, program, any_flags, any_args) = self.try_get_archiver_and_flags()?;
-        let is_llvm_ar = program.file_name().map_or(false, |name| {
-            name.to_string_lossy().contains_ignore_ascii_case("llvm-ar")
-        });
-        if target.env == "msvc" && !is_llvm_ar {
+        if msvc_lib {
             // NOTE: -out: here is an I/O flag, and so must be included even if $ARFLAGS/ar_flag is
             // in use. -nologo on the other hand is just a regular flag, and one that we'll skip if
             // the caller has explicitly dictated the flags they want. See
@@ -4197,38 +4257,10 @@ impl Build {
             if dst.exists() {
                 cmd.arg(dst);
             }
-            // lib.exe and llvm-lib name each member by the path they are given,
-            // so absolute paths would put the location of the build into the
-            // archive. Run the archiver in the folder of the library, where cc
-            // writes the objects, and pass them relative to it. Arguments from
-            // `AR`, `ARFLAGS` or `ar_flag` and an archiver given by a relative
-            // path may name files relative to the current directory, so they
-            // keep it.
-            let dir = dst.parent().filter(|dir| {
-                dir.is_absolute()
-                    && !any_args
-                    && (program.is_absolute() || program.components().count() == 1)
-            });
-            if let Some(dir) = dir {
-                let current_dir = env::current_dir()?;
+            if let Some(dir) = archive_dir {
                 cmd.current_dir(dir);
-                for obj in objs {
-                    match obj.strip_prefix(dir) {
-                        Ok(relative) => cmd.arg(relative),
-                        // A relative object that exists from the current
-                        // directory is passed by its absolute path. Any other
-                        // name is passed as given, so the archiver looks for it
-                        // in the folder it runs in and then along `LIB`, where it
-                        // finds system libraries such as `Ole32.lib`.
-                        Err(_) if obj.is_relative() && obj.exists() => {
-                            cmd.arg(current_dir.join(obj))
-                        }
-                        Err(_) => cmd.arg(obj),
-                    };
-                }
-            } else {
-                cmd.args(objs);
             }
+            cmd.args(objs.clone());
             run(&mut cmd, &self.cargo_output)?;
         } else {
             // Set an environment variable to tell the OSX archiver to ensure
@@ -4260,15 +4292,24 @@ impl Build {
             // dictate. See https://github.com/rust-lang/cc-rs/pull/763 for further discussion.
             match *deterministic_ar {
                 Some(false) => {
-                    run(cmd.arg("cq").arg(dst).args(objs), &self.cargo_output)?;
+                    run(
+                        cmd.arg("cq").arg(dst).args(objs.clone()),
+                        &self.cargo_output,
+                    )?;
                 }
                 Some(true) => {
-                    run(cmd.arg("cqD").arg(dst).args(objs), &self.cargo_output)?;
+                    run(
+                        cmd.arg("cqD").arg(dst).args(objs.clone()),
+                        &self.cargo_output,
+                    )?;
                 }
                 None => {
                     // Probe: try `D` and remember the result for later batches.
-                    if run_silent_on_error(cmd.arg("cqD").arg(dst).args(objs), &self.cargo_output)
-                        .is_ok()
+                    if run_silent_on_error(
+                        cmd.arg("cqD").arg(dst).args(objs.clone()),
+                        &self.cargo_output,
+                    )
+                    .is_ok()
                     {
                         *deterministic_ar = Some(true);
                     } else {

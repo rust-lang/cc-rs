@@ -5100,6 +5100,27 @@ fn msvc_archive_batches_are_relative_to_out_dir() {
 }
 
 #[test]
+fn msvc_archive_batches_use_relative_path_lengths() {
+    let test = Test::msvc();
+
+    // Two relative object names fit within the 4000-byte batch limit,
+    // but their absolute paths do not. Batching must use the paths
+    // actually passed to the archiver.
+    let names: Vec<_> = (0..3).map(|i| format!("{i:0>1997}.o")).collect();
+    let objects: Vec<_> = names.iter().map(|name| test.td.path().join(name)).collect();
+
+    test.gcc().try_create_archive("foo", &objects).unwrap();
+
+    test.cmd(0)
+        .must_have_in_order(&names[0], &names[1])
+        .must_not_have(&names[2]);
+    test.cmd(1)
+        .must_have(&names[2])
+        .must_not_have(&names[0])
+        .must_not_have(&names[1]);
+}
+
+#[test]
 fn msvc_llvm_ar_name_ignores_case() {
     let test = Test::msvc();
     test.shim("LLVM-AR");
