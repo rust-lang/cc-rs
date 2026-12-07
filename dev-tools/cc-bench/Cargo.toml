@@ -1,0 +1,17 @@
+[package]
+name = "cc-bench"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dev-dependencies]
+cc = { path = "../.." }
+criterion = "0.7"
+tempfile = "3"
+
+[[bench]]
+name = "compile"
+harness = false
+
+[lints]
+workspace = true

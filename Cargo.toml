@@ -23,6 +23,7 @@ all-features = true
 
 [workspace]
 members = [
+    "dev-tools/cc-bench",
     "dev-tools/cc-test",
     "dev-tools/gen-target-info",
     "dev-tools/gen-windows-sys-binding",
