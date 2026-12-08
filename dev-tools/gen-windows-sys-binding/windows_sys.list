@@ -14,7 +14,6 @@ CLSCTX_ALL
 COINIT_MULTITHREADED
 CoCreateInstance
 CoInitializeEx
-GetProcAddress
 LoadLibraryA
 PeekNamedPipe
 WaitForMultipleObjects

@@ -6,12 +6,11 @@
 // cargo run -p gen-windows-sys-binding
 // ```
 
-#![allow(nonstandard_style, dead_code)]
+#![allow(nonstandard_style)]
 
 windows_link::link!("ole32.dll" "system" fn CoCreateInstance(rclsid : *const IID, punkouter : LPUNKNOWN, dwclscontext : DWORD, riid : *const IID, ppv : *mut LPVOID) -> HRESULT);
 windows_link::link!("ole32.dll" "system" fn CoInitializeEx(pvreserved : LPVOID, dwcoinit : DWORD) -> HRESULT);
 windows_link::link!("kernel32.dll" "system" fn GetMachineTypeAttributes(machine : USHORT, machinetypeattributes : *mut MACHINE_ATTRIBUTES) -> HRESULT);
-windows_link::link!("kernel32.dll" "system" fn GetProcAddress(hmodule : HMODULE, lpprocname : PCSTR) -> FARPROC);
 windows_link::link!("kernel32.dll" "system" fn LoadLibraryA(lplibfilename : PCSTR) -> HMODULE);
 windows_link::link!("kernel32.dll" "system" fn OpenSemaphoreA(dwdesiredaccess : DWORD, binherithandle : BOOL, lpname : PCSTR) -> HANDLE);
 windows_link::link!("kernel32.dll" "system" fn PeekNamedPipe(hnamedpipe : HANDLE, lpbuffer : LPVOID, nbuffersize : DWORD, lpbytesread : LPDWORD, lptotalbytesavail : LPDWORD, lpbytesleftthismessage : LPDWORD) -> BOOL);
@@ -31,14 +30,6 @@ pub const COINIT_MULTITHREADED: COINIT = 0;
 pub type DWORD = u32;
 pub const ERROR_NO_MORE_ITEMS: i32 = 259;
 pub const ERROR_SUCCESS: i32 = 0;
-#[cfg(target_arch = "x86")]
-pub type FARPROC = Option<unsafe extern "system" fn() -> i32>;
-#[cfg(any(
-    target_arch = "aarch64",
-    target_arch = "arm64ec",
-    target_arch = "x86_64"
-))]
-pub type FARPROC = Option<unsafe extern "system" fn() -> INT_PTR>;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FILETIME {
@@ -72,7 +63,6 @@ pub type HRESULT = i32;
 pub type IID = GUID;
 pub const IMAGE_FILE_MACHINE_AMD64: i32 = 34404;
 pub const INFINITE: u32 = 4294967295;
-pub type INT_PTR = isize;
 pub const IID_IUnknown: GUID = GUID {
     data1: 0x00000000,
     data2: 0x0000,
