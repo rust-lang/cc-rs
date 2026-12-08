@@ -16,7 +16,12 @@ fn main() -> ExitCode {
     let (_program, args) = argv.split_first().expect("Unexpected empty args");
 
     if args.iter().any(|a| a.as_str() == "-E") {
-        return ExitCode::FAILURE;
+        println!("#pragma message \"gcc\"");
+        return ExitCode::SUCCESS;
+    }
+
+    if !args.iter().any(|a| a.as_str() == "-c") {
+        return ExitCode::SUCCESS;
     }
 
     if let Ok(value) = env::var("FAKE_SLEEP_MS") {
