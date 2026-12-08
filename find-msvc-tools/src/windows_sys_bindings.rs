@@ -6,36 +6,44 @@
 // cargo run -p gen-windows-sys-binding
 // ```
 
-#![allow(nonstandard_style)]
+#![allow(nonstandard_style, dead_code)]
 
-windows_link::link!("ole32.dll" "system" fn CoCreateInstance(rclsid : *const GUID, punkouter : *mut core::ffi::c_void, dwclscontext : u32, riid : *const GUID, ppv : *mut *mut core::ffi::c_void) -> HRESULT);
-windows_link::link!("ole32.dll" "system" fn CoInitializeEx(pvreserved : *const core::ffi::c_void, dwcoinit : u32) -> HRESULT);
-windows_link::link!("kernel32.dll" "system" fn GetMachineTypeAttributes(machine : u16, machinetypeattributes : *mut MACHINE_ATTRIBUTES) -> HRESULT);
+windows_link::link!("ole32.dll" "system" fn CoCreateInstance(rclsid : *const IID, punkouter : LPUNKNOWN, dwclscontext : DWORD, riid : *const IID, ppv : *mut LPVOID) -> HRESULT);
+windows_link::link!("ole32.dll" "system" fn CoInitializeEx(pvreserved : LPVOID, dwcoinit : DWORD) -> HRESULT);
+windows_link::link!("kernel32.dll" "system" fn GetMachineTypeAttributes(machine : USHORT, machinetypeattributes : *mut MACHINE_ATTRIBUTES) -> HRESULT);
 windows_link::link!("kernel32.dll" "system" fn GetProcAddress(hmodule : HMODULE, lpprocname : PCSTR) -> FARPROC);
 windows_link::link!("kernel32.dll" "system" fn LoadLibraryA(lplibfilename : PCSTR) -> HMODULE);
-windows_link::link!("kernel32.dll" "system" fn OpenSemaphoreA(dwdesiredaccess : u32, binherithandle : BOOL, lpname : PCSTR) -> HANDLE);
-windows_link::link!("kernel32.dll" "system" fn PeekNamedPipe(hnamedpipe : HANDLE, lpbuffer : *mut core::ffi::c_void, nbuffersize : u32, lpbytesread : *mut u32, lptotalbytesavail : *mut u32, lpbytesleftthismessage : *mut u32) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn OpenSemaphoreA(dwdesiredaccess : DWORD, binherithandle : BOOL, lpname : PCSTR) -> HANDLE);
+windows_link::link!("kernel32.dll" "system" fn PeekNamedPipe(hnamedpipe : HANDLE, lpbuffer : LPVOID, nbuffersize : DWORD, lpbytesread : LPDWORD, lptotalbytesavail : LPDWORD, lpbytesleftthismessage : LPDWORD) -> BOOL);
 windows_link::link!("advapi32.dll" "system" fn RegCloseKey(hkey : HKEY) -> LSTATUS);
-windows_link::link!("advapi32.dll" "system" fn RegEnumKeyExW(hkey : HKEY, dwindex : u32, lpname : PWSTR, lpcchname : *mut u32, lpreserved : *const u32, lpclass : PWSTR, lpcchclass : *mut u32, lpftlastwritetime : *mut FILETIME) -> LSTATUS);
-windows_link::link!("advapi32.dll" "system" fn RegOpenKeyExW(hkey : HKEY, lpsubkey : PCWSTR, uloptions : u32, samdesired : REGSAM, phkresult : *mut HKEY) -> LSTATUS);
-windows_link::link!("advapi32.dll" "system" fn RegQueryValueExW(hkey : HKEY, lpvaluename : PCWSTR, lpreserved : *const u32, lptype : *mut u32, lpdata : *mut u8, lpcbdata : *mut u32) -> LSTATUS);
+windows_link::link!("advapi32.dll" "system" fn RegEnumKeyExW(hkey : HKEY, dwindex : DWORD, lpname : PWSTR, lpcchname : LPDWORD, lpreserved : LPDWORD, lpclass : PWSTR, lpcchclass : LPDWORD, lpftlastwritetime : PFILETIME) -> LSTATUS);
+windows_link::link!("advapi32.dll" "system" fn RegOpenKeyExW(hkey : HKEY, lpsubkey : PCWSTR, uloptions : DWORD, samdesired : REGSAM, phkresult : PHKEY) -> LSTATUS);
+windows_link::link!("advapi32.dll" "system" fn RegQueryValueExW(hkey : HKEY, lpvaluename : PCWSTR, lpreserved : LPDWORD, lptype : LPDWORD, lpdata : LPBYTE, lpcbdata : LPDWORD) -> LSTATUS);
 windows_link::link!("oleaut32.dll" "system" fn SysFreeString(bstrstring : BSTR));
-windows_link::link!("oleaut32.dll" "system" fn SysStringLen(pbstr : BSTR) -> u32);
-windows_link::link!("kernel32.dll" "system" fn WaitForMultipleObjects(ncount : u32, lphandles : *const HANDLE, bwaitall : BOOL, dwmilliseconds : u32) -> u32);
-pub type ACCESS_MASK = u32;
+windows_link::link!("oleaut32.dll" "system" fn SysStringLen(pbstr : BSTR) -> UINT);
+windows_link::link!("kernel32.dll" "system" fn WaitForMultipleObjects(ncount : DWORD, lphandles : *const HANDLE, bwaitall : BOOL, dwmilliseconds : DWORD) -> DWORD);
 pub type BOOL = i32;
 pub type BSTR = *const u16;
-pub const CLSCTX_ALL: i32 = 23;
+pub type CLSCTX = i32;
+pub const CLSCTX_ALL: CLSCTX = 23;
 pub type COINIT = i32;
 pub const COINIT_MULTITHREADED: COINIT = 0;
+pub type DWORD = u32;
 pub const ERROR_NO_MORE_ITEMS: i32 = 259;
 pub const ERROR_SUCCESS: i32 = 0;
-pub type FARPROC = Option<unsafe extern "system" fn() -> isize>;
+#[cfg(target_arch = "x86")]
+pub type FARPROC = Option<unsafe extern "system" fn() -> i32>;
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "arm64ec",
+    target_arch = "x86_64"
+))]
+pub type FARPROC = Option<unsafe extern "system" fn() -> INT_PTR>;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FILETIME {
-    pub dwLowDateTime: u32,
-    pub dwHighDateTime: u32,
+    pub dwLowDateTime: DWORD,
+    pub dwHighDateTime: DWORD,
 }
 pub const FILE_ATTRIBUTE_TEMPORARY: i32 = 256;
 #[repr(C)]
@@ -47,13 +55,24 @@ pub struct GUID {
     pub data4: [u8; 8],
 }
 pub type HANDLE = *mut core::ffi::c_void;
-pub type HINSTANCE = *mut core::ffi::c_void;
-pub type HKEY = *mut core::ffi::c_void;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HINSTANCE__ {
+    pub unused: i32,
+}
+pub type HKEY = *mut HKEY__;
 pub const HKEY_LOCAL_MACHINE: HKEY = -2147483646 as _;
-pub type HMODULE = HINSTANCE;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HKEY__ {
+    pub unused: i32,
+}
+pub type HMODULE = *mut HINSTANCE__;
 pub type HRESULT = i32;
+pub type IID = GUID;
 pub const IMAGE_FILE_MACHINE_AMD64: i32 = 34404;
 pub const INFINITE: u32 = 4294967295;
+pub type INT_PTR = isize;
 pub const IID_IUnknown: GUID = GUID {
     data1: 0x00000000,
     data2: 0x0000,
@@ -72,22 +91,31 @@ pub struct IUnknown_Vtbl {
 }
 pub const KEY_READ: i32 = 131097;
 pub const KEY_WOW64_32KEY: i32 = 512;
+pub type LONG = i32;
+pub type LPBYTE = *mut u8;
+pub type LPDWORD = *mut u32;
+pub type LPUNKNOWN = *mut core::ffi::c_void;
+pub type LPVOID = *mut core::ffi::c_void;
 pub type LSTATUS = i32;
-pub type MACHINE_ATTRIBUTES = u32;
+pub type MACHINE_ATTRIBUTES = i32;
 pub const MAXIMUM_WAIT_OBJECTS: i32 = 64;
+pub type NTSTATUS = i32;
 pub type PCSTR = *const u8;
 pub type PCWSTR = *const u16;
+pub type PFILETIME = *mut FILETIME;
+pub type PHKEY = *mut *mut HKEY__;
+pub type PVOID = *mut core::ffi::c_void;
 pub type PWSTR = *mut u16;
-pub type REGSAM = ACCESS_MASK;
+pub type REGSAM = u32;
 pub const REG_SZ: u32 = 1;
-#[repr(C)]
+#[repr(C, packed(8))]
 #[derive(Clone, Copy)]
 pub struct SAFEARRAY {
-    pub cDims: u16,
-    pub fFeatures: u16,
-    pub cbElements: u32,
-    pub cLocks: u32,
-    pub pvData: *mut core::ffi::c_void,
+    pub cDims: USHORT,
+    pub fFeatures: USHORT,
+    pub cbElements: ULONG,
+    pub cLocks: ULONG,
+    pub pvData: PVOID,
     pub rgsabound: [SAFEARRAYBOUND; 1],
 }
 impl Default for SAFEARRAY {
@@ -95,18 +123,21 @@ impl Default for SAFEARRAY {
         unsafe { core::mem::zeroed() }
     }
 }
-#[repr(C)]
+#[repr(C, packed(8))]
 #[derive(Clone, Copy, Default)]
 pub struct SAFEARRAYBOUND {
-    pub cElements: u32,
-    pub lLbound: i32,
+    pub cElements: ULONG,
+    pub lLbound: LONG,
 }
 pub const SYNCHRONIZE: i32 = 1048576;
 pub const S_FALSE: HRESULT = 0x1_u32 as _;
 pub const S_OK: HRESULT = 0x0_u32 as _;
+pub type UINT = u32;
+pub type ULONG = u32;
+pub type USHORT = u16;
 pub const UserEnabled: MACHINE_ATTRIBUTES = 1;
-pub const WAIT_FAILED: u32 = 4294967295;
-pub const WAIT_OBJECT_0: i32 = 0;
+pub const WAIT_FAILED: DWORD = 4294967295;
+pub const WAIT_OBJECT_0: NTSTATUS = 0x0_u32 as _;
 
 #[link(name = "advapi32")]
 #[link(name = "ole32")]

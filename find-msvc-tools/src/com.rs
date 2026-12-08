@@ -13,15 +13,11 @@ use crate::{
     },
 };
 use std::{
-    ffi::OsString,
-    ops::Deref,
-    os::windows::ffi::OsStringExt,
-    ptr::{null, null_mut},
-    slice::from_raw_parts,
+    ffi::OsString, ops::Deref, os::windows::ffi::OsStringExt, ptr::null_mut, slice::from_raw_parts,
 };
 
 pub fn initialize() -> Result<(), HRESULT> {
-    let err = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as _) };
+    let err = unsafe { CoInitializeEx(null_mut(), COINIT_MULTITHREADED as _) };
     if err != S_OK && err != S_FALSE {
         // S_FALSE just means COM is already initialized
         Err(err)
@@ -120,7 +116,7 @@ mod tests {
     #[test]
     fn null_bstr_converts_to_empty_osstring() {
         // An empty BSTR is legally represented as a null pointer in COM.
-        let bstr = unsafe { BStr::from_raw(null()) };
+        let bstr = unsafe { BStr::from_raw(std::ptr::null()) };
         assert!(bstr.to_osstring().is_empty());
     }
 }
