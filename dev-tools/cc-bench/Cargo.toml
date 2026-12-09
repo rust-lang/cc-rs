@@ -9,6 +9,11 @@ harness = false
 name = "compile"
 test = true
 
+[[bench]]
+harness = false
+name = "detect"
+test = true
+
 [dev-dependencies]
 cc = { path = "../.." }
 criterion = "0.7"
