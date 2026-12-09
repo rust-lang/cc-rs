@@ -693,6 +693,11 @@ jobs:
         with:
           release-type: minor
 
+  check-windows-sys-bindings:
+    uses: ./.github/workflows/regenerate-windows-sys.yml
+    with:
+      check-only: true
+
   # Dummy job to have a stable name for the "all tests pass" requirement
   tests-pass:
     name: Tests pass
@@ -708,6 +713,7 @@ jobs:
       - clippy
       - check-format
       - semver-checks
+      - check-windows-sys-bindings
     if: always() # always run even if dependencies fail
     runs-on: ubuntu-latest
     steps:

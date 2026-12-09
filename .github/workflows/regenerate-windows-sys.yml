@@ -9,13 +9,21 @@ on:
       - 'main'
     paths:
       - 'dev-tools/gen-windows-sys-binding/**'
+  # Called from the main CI with `check-only: true`, so that a PR which
+  # breaks regeneration (e.g. a windows-bindgen bump) fails before merge.
+  workflow_call:
+    inputs:
+      check-only:
+        description: 'Only check that the committed bindings are up to date; do not push or open a PR'
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   regenerate:
-    if: github.repository_owner == 'rust-lang'
-    name: Regenerate windows sys bindings & Open Pull Request if necessary
+    if: inputs.check-only || github.repository_owner == 'rust-lang'
+    name: ${{ inputs.check-only && 'Check windows sys bindings are up to date' || 'Regenerate windows sys bindings & Open Pull Request if necessary' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # Required by `git push`.
@@ -23,9 +31,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: true
+          persist-credentials: ${{ !inputs.check-only }}
 
       - name: Generate branch name
+        if: ${{ !inputs.check-only }}
         run: |
           git checkout -b regenerate-windows-sys-${GITHUB_RUN_ID}
 
@@ -39,7 +48,12 @@ jobs:
       - name: Regenerate windows sys bindings
         run: cargo run -p gen-windows-sys-binding
 
+      - name: Check clean Git working tree
+        if: inputs.check-only
+        uses: $/.github/actions/check-clean-git-working-tree
+
       - name: Detect changes
+        if: ${{ !inputs.check-only }}
         id: changes
         run:
           # This output boolean tells us if the dependencies have actually changed
@@ -47,7 +61,7 @@ jobs:
 
       - name: Commit and push changes
         # Only push if changes exist
-        if: steps.changes.outputs.count > 0
+        if: ${{ !inputs.check-only && steps.changes.outputs.count > 0 }}
         run: |
           git config user.name github-actions
           git config user.email github-actions@github.com
@@ -55,7 +69,7 @@ jobs:
           git push origin HEAD
 
       - name: Open pull request if needed
-        if: steps.changes.outputs.count > 0
+        if: ${{ !inputs.check-only && steps.changes.outputs.count > 0 }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
