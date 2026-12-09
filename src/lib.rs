@@ -4550,26 +4550,26 @@ impl Build {
             })
             .or_else(|| {
                 if target.os == "emscripten" {
-                    let tool = if self.cpp { "em++" } else { "emcc" };
-                    // Windows uses bat file so we have to be a bit more specific
-                    if cfg!(windows) {
-                        let mut t = Tool::with_family(
-                            PathBuf::from("cmd"),
-                            ToolFamily::Clang { zig_cc: false },
-                            self.env.inherited().clone(),
-                        );
-                        t.push_arg_str("/c");
-                        t.args.push(format!("{tool}.bat").into());
-                        Some(t)
-                    } else {
-                        Some(Tool::new(
-                            PathBuf::from(tool),
+                    let (program, bat) = self.em_which(if self.cpp { "em++" } else { "emcc" });
+                    Some(match bat {
+                        Some(bat) => {
+                            let mut t = Tool::with_family(
+                                program,
+                                ToolFamily::Clang { zig_cc: false },
+                                self.env.inherited().clone(),
+                            );
+                            t.push_arg_str("/c");
+                            t.args.push(bat.into());
+                            t
+                        }
+                        None => Tool::new(
+                            program,
                             &self.env,
                             &self.build_cache.cached_compiler_family,
                             &self.cargo_output,
                             out_dir,
-                        ))
-                    }
+                        ),
+                    })
                 } else {
                     None
                 }
@@ -5095,16 +5095,16 @@ impl Build {
             })
             .or_else(|| {
                 if target.os == "emscripten" {
-                    // Windows use bat files so we have to be a bit more specific
-                    if cfg!(windows) {
-                        let mut cmd = self.cmd("cmd");
-                        name = format!("em{tool}.bat").into();
-                        cmd.arg("/c").arg(&name);
-                        Some(cmd)
-                    } else {
-                        name = format!("em{tool}").into();
-                        Some(self.cmd(&name))
-                    }
+                    let (program, bat) = self.em_which(&format!("em{tool}"));
+                    let mut cmd = self.cmd(&program);
+                    name = match bat {
+                        Some(bat) => {
+                            cmd.arg("/c").arg(&bat);
+                            bat.into()
+                        }
+                        None => program,
+                    };
+                    Some(cmd)
                 } else if target.arch == "wasm32" || target.arch == "wasm64" {
                     // Formally speaking one should be able to use this approach,
                     // parsing -print-search-dirs output, to cover all clang targets,
@@ -6059,6 +6059,19 @@ impl Build {
             .iter()
             .filter(|file| file.extension() == Some(OsStr::new("cu")))
             .count()
+    }
+
+    /// The program that runs Emscripten's `tool`, such as `emcc`, and the
+    /// batch file it runs, if any. On Windows, newer Emscripten releases
+    /// have executables, and older ones batch files, which `cmd /c` runs.
+    fn em_which(&self, tool: &str) -> (PathBuf, Option<String>) {
+        if !cfg!(windows) {
+            return (PathBuf::from(tool), None);
+        }
+        match self.which(Path::new(&format!("{tool}.exe")), None) {
+            Some(exe) => (exe, None),
+            None => (PathBuf::from("cmd"), Some(format!("{tool}.bat"))),
+        }
     }
 
     fn which(&self, tool: &Path, path_entries: Option<&OsStr>) -> Option<PathBuf> {
