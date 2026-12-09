@@ -44,12 +44,12 @@ fn bench_flag_check_cold(c: &mut Criterion) {
 }
 
 fn bench_flag_check_warm(c: &mut Criterion) {
-    let dir = tempfile::tempdir().expect("failed to create temporary directory");
-    let build = new_build(&dir, &[]);
-    assert!(build
-        .is_flag_supported("-fbench-flag")
-        .expect("failed to check flag"));
     c.bench_function("flag_check_warm", |b| {
+        let dir = tempfile::tempdir().expect("failed to create temporary directory");
+        let build = new_build(&dir, &[]);
+        assert!(build
+            .is_flag_supported("-fbench-flag")
+            .expect("failed to check flag"));
         b.iter(|| build.is_flag_supported("-fbench-flag"));
     });
 }
