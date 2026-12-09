@@ -695,6 +695,13 @@ jobs:
 
   check-windows-sys-bindings:
     uses: ./.github/workflows/regenerate-windows-sys.yml
+    # A called workflow's jobs may not ask for more permissions than the
+    # caller grants, even when skipped. In check-only mode nothing is pushed
+    # and credentials are not persisted; PRs from forks get a read-only
+    # token regardless.
+    permissions:
+      contents: write
+      pull-requests: write
     with:
       check-only: true
 
