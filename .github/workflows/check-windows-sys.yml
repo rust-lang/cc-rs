@@ -1,0 +1,40 @@
+name: Check windows sys bindings
+
+# Run the generator on PRs that touch it, so a windows-bindgen bump (or a
+# hand edit of the generated file) that breaks regeneration fails before it
+# is merged, instead of only in the post-merge "Regenerate windows sys
+# bindings" workflow.
+on:
+  pull_request:
+    paths:
+      - 'dev-tools/gen-windows-sys-binding/**'
+      - 'find-msvc-tools/src/windows_sys_bindings.rs'
+      - '.github/workflows/check-windows-sys.yml'
+      - '.github/workflows/regenerate-windows-sys.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check windows sys bindings are up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same steps as the regenerate workflow.
+      - name: Create lockfile
+        run: cargo update
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Regenerate windows sys bindings
+        run: cargo run -p gen-windows-sys-binding
+
+      - name: Check clean Git working tree
+        uses: $/.github/actions/check-clean-git-working-tree
