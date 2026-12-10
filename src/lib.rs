@@ -4120,9 +4120,8 @@ impl Build {
         // create on the first iteration instead of appending.
         let _ = fs::remove_file(dst);
 
-        // Add objects to the archive in limited-length batches. This helps keep
-        // the length of the command line within a reasonable length to avoid
-        // blowing system limits on limiting platforms like Windows.
+        // Keep archive command lines short using a command file for known
+        // Windows librarians, or limited-length batches for other tools.
         //
         // Optimistically try the `D` (deterministic) ar modifier, which zeros
         // out timestamps, UIDs, and GIDs. If the archiver doesn't support it,
@@ -4168,12 +4167,17 @@ impl Build {
             libtool_objs.extend(objs);
             self.assemble_libtool(dst, &libtool_objs)?;
         } else {
-            let mut objs = objs
-                .map(|obj| Self::archive_object_arg(obj, archive_paths))
-                .peekable();
+            let mut objs = objs.map(|obj| Self::archive_object_arg(obj, archive_paths));
+            let mut buffered = Vec::new();
+            if msvc_lib && supports_msvc_response_files(&program) {
+                buffered.extend(objs.by_ref());
+            }
+            let response_file = use_msvc_response_file(&program, &buffered);
+            // Keep other archivers streaming through the bounded batches.
+            let mut objs = buffered.into_iter().chain(objs).peekable();
             let mut batch = Vec::new();
             while objs.peek().is_some() {
-                let mut remaining_len = 4000;
+                let mut remaining_len = if response_file { usize::MAX } else { 4000 };
                 while let Some(path) =
                     objs.next_if(|peek| batch.is_empty() || peek.as_os_str().len() <= remaining_len)
                 {
@@ -4296,8 +4300,8 @@ impl Build {
         msvc_lib: bool,
         archive_dir: Option<&Path>,
     ) -> Result<(), Error> {
-        let (mut cmd, _, any_flags, _) = self.try_get_archiver_and_flags()?;
-        let objs = objs.iter().map(|obj| obj.as_os_str());
+        let (mut cmd, program, any_flags, _) = self.try_get_archiver_and_flags()?;
+        let object_args = objs.iter().map(|obj| obj.as_os_str());
 
         if msvc_lib {
             // NOTE: -out: here is an I/O flag, and so must be included even if $ARFLAGS/ar_flag is
@@ -4318,7 +4322,12 @@ impl Build {
             if let Some(dir) = archive_dir {
                 cmd.current_dir(dir);
             }
-            cmd.args(objs.clone());
+            if use_msvc_response_file(&program, objs) {
+                #[cfg(windows)]
+                cmd.arg(write_msvc_response_file(dst, objs)?);
+            } else {
+                cmd.args(object_args.clone());
+            }
             run(&mut cmd, &self.cargo_output)?;
         } else {
             // Set an environment variable to tell the OSX archiver to ensure
@@ -4351,20 +4360,20 @@ impl Build {
             match *deterministic_ar {
                 Some(false) => {
                     run(
-                        cmd.arg("cq").arg(dst).args(objs.clone()),
+                        cmd.arg("cq").arg(dst).args(object_args.clone()),
                         &self.cargo_output,
                     )?;
                 }
                 Some(true) => {
                     run(
-                        cmd.arg("cqD").arg(dst).args(objs.clone()),
+                        cmd.arg("cqD").arg(dst).args(object_args.clone()),
                         &self.cargo_output,
                     )?;
                 }
                 None => {
                     // Probe: try `D` and remember the result for later batches.
                     if run_silent_on_error(
-                        cmd.arg("cqD").arg(dst).args(objs.clone()),
+                        cmd.arg("cqD").arg(dst).args(object_args.clone()),
                         &self.cargo_output,
                     )
                     .is_ok()
@@ -4374,7 +4383,7 @@ impl Build {
                         *deterministic_ar = Some(false);
                         let (mut cmd, ..) = self.try_get_archiver_and_flags()?;
                         cmd.env("ZERO_AR_DATE", "1");
-                        run(cmd.arg("cq").arg(dst).args(objs), &self.cargo_output)?;
+                        run(cmd.arg("cq").arg(dst).args(object_args), &self.cargo_output)?;
                     }
                 }
             }
@@ -6431,6 +6440,67 @@ fn is_libtool(archiver: &Path) -> bool {
     archiver.file_name().map_or(false, |name| {
         name.to_string_lossy().contains_ignore_ascii_case("libtool")
     })
+}
+
+/// Only known Windows librarians use this format. In particular, an MSVC
+/// target can also use llvm-ar or a custom wrapper with different syntax.
+fn supports_msvc_response_files(program: &Path) -> bool {
+    cfg!(windows)
+        && program
+            .file_name()
+            .and_then(OsStr::to_str)
+            .map_or(false, |name| {
+                ["lib", "lib.exe", "llvm-lib", "llvm-lib.exe"]
+                    .iter()
+                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
+            })
+}
+
+fn use_msvc_response_file(program: &Path, objs: &[Cow<'_, Path>]) -> bool {
+    supports_msvc_response_files(program)
+        && objs.iter().fold(0usize, |len, obj| {
+            len.saturating_add(obj.as_os_str().len())
+        }) > 4000
+        // Keep explicit @files on the command line: LIB doesn't support
+        // nested command files. Also retain the usual diagnostics for paths
+        // containing characters that can't be represented in this list.
+        && objs.iter().all(|obj| {
+            let path = obj.to_string_lossy();
+            !path.starts_with('@') && !path.contains(['"', '\r', '\n'])
+        })
+}
+
+#[cfg(windows)]
+fn write_msvc_response_file(dst: &Path, objs: &[Cow<'_, Path>]) -> Result<OsString, Error> {
+    use std::os::windows::ffi::OsStrExt;
+
+    // LIB reads unmarked text using the current code page, which loses some
+    // Unicode filenames. A UTF-16 BOM also works with llvm-lib. Keep OsStr's
+    // code units intact, including non-Unicode Windows paths.
+    let mut contents = vec![0xff, 0xfe];
+    for obj in objs {
+        let path: Vec<_> = obj.as_os_str().encode_wide().collect();
+        let trailing_slashes = path
+            .iter()
+            .rev()
+            .take_while(|&&c| c == b'\\' as u16)
+            .count();
+        // Quote even paths without spaces: a semicolon starts a comment in
+        // a LIB command file. Double trailing slashes before the closing quote.
+        for unit in std::iter::once(b'"' as u16)
+            .chain(path)
+            .chain(std::iter::repeat(b'\\' as u16).take(trailing_slashes))
+            .chain([b'"' as u16, b'\r' as u16, b'\n' as u16])
+        {
+            contents.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    let mut path = dst.as_os_str().to_owned();
+    path.push(".rsp");
+    fs::write(Path::new(&path), contents)?;
+    let mut arg = OsString::from("@");
+    arg.push(path);
+    Ok(arg)
 }
 
 // FIXME: Use parsed target.
