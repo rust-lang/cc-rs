@@ -693,6 +693,18 @@ jobs:
         with:
           release-type: minor
 
+  check-windows-sys-bindings:
+    uses: $/.github/workflows/regenerate-windows-sys.yml
+    # A called workflow's jobs may not ask for more permissions than the
+    # caller grants, even when skipped. In check-only mode nothing is pushed
+    # and credentials are not persisted; PRs from forks get a read-only
+    # token regardless.
+    permissions:
+      contents: write # Declared by the called job (`git push`); unused in check-only mode.
+      pull-requests: write # Declared by the called job (`gh pr create`); unused in check-only mode.
+    with:
+      check-only: true
+
   # Dummy job to have a stable name for the "all tests pass" requirement
   tests-pass:
     name: Tests pass
@@ -708,6 +720,7 @@ jobs:
       - clippy
       - check-format
       - semver-checks
+      - check-windows-sys-bindings
     if: always() # always run even if dependencies fail
     runs-on: ubuntu-latest
     steps:
