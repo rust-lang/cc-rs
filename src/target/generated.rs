@@ -70,6 +70,7 @@ pub(crate) const LLVM_TARGETS: &[(&str, &str)] = &[
     ("arm64e-apple-darwin", "arm64e-apple-macosx"),
     ("arm64e-apple-ios", "arm64e-apple-ios"),
     ("arm64e-apple-tvos", "arm64e-apple-tvos"),
+    ("arm64ec-pc-windows-gnullvm", "arm64ec-pc-windows-gnu"),
     ("arm64ec-pc-windows-msvc", "arm64ec-pc-windows-msvc"),
     ("armeb-unknown-linux-gnueabi", "armeb-unknown-linux-gnueabi"),
     ("armebv7r-none-eabi", "armebv7r-none-eabi"),
