@@ -29,9 +29,17 @@ jobs:
       contents: write # Required by `git push`.
       pull-requests: write # Required by `gh pr create` to create a PR.
     steps:
+      # Two checkouts so that `persist-credentials` is a literal: check-only
+      # mode never pushes, so it keeps no credentials around.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.check-only
         with:
-          persist-credentials: ${{ !inputs.check-only }}
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !inputs.check-only }}
+        with:
+          persist-credentials: true # Required by `git push`.
 
       - name: Generate branch name
         if: ${{ !inputs.check-only }}
