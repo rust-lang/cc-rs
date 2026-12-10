@@ -4169,10 +4169,10 @@ impl Build {
         } else {
             let mut objs = objs.map(|obj| Self::archive_object_arg(obj, archive_paths));
             let mut buffered = Vec::new();
-            if msvc_lib && supports_msvc_response_files(&program) {
+            if msvc_lib && supports_msvc_response_files(&program, dst) {
                 buffered.extend(objs.by_ref());
             }
-            let response_file = use_msvc_response_file(&program, &buffered);
+            let response_file = use_msvc_response_file(&program, dst, &buffered);
             // Keep other archivers streaming through the bounded batches.
             let mut objs = buffered.into_iter().chain(objs).peekable();
             let mut batch = Vec::new();
@@ -4322,7 +4322,7 @@ impl Build {
             if let Some(dir) = archive_dir {
                 cmd.current_dir(dir);
             }
-            if use_msvc_response_file(&program, objs) {
+            if use_msvc_response_file(&program, dst, objs) {
                 #[cfg(windows)]
                 cmd.arg(write_msvc_response_file(dst, objs)?);
             } else {
@@ -6444,20 +6444,59 @@ fn is_libtool(archiver: &Path) -> bool {
 
 /// Only known Windows librarians use this format. In particular, an MSVC
 /// target can also use llvm-ar or a custom wrapper with different syntax.
-fn supports_msvc_response_files(program: &Path) -> bool {
-    cfg!(windows)
-        && program
-            .file_name()
-            .and_then(OsStr::to_str)
-            .map_or(false, |name| {
-                ["lib", "lib.exe", "llvm-lib", "llvm-lib.exe"]
-                    .iter()
-                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
-            })
+fn supports_msvc_response_files(program: &Path, dst: &Path) -> bool {
+    if !program
+        .file_name()
+        .and_then(OsStr::to_str)
+        .map_or(false, |name| {
+            ["lib", "lib.exe", "llvm-lib", "llvm-lib.exe"]
+                .iter()
+                .any(|candidate| name.eq_ignore_ascii_case(candidate))
+        })
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::Component;
+
+        // LIB cannot open a command file whose path reaches MAX_PATH, even
+        // when the archive itself still fits. Include the .rsp suffix and the
+        // working directory for relative output paths, counting UTF-16 units.
+        // An absolute dst is passed unchanged even when the child changes cwd.
+        let full_path = if dst.is_absolute() {
+            Cow::Borrowed(dst)
+        } else {
+            // Drive-relative and rooted paths need per-drive resolution;
+            // conservatively keep batching rather than guessing their length.
+            if dst
+                .components()
+                .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+            {
+                return false;
+            }
+            match env::current_dir() {
+                Ok(dir) => Cow::Owned(dir.join(dst)),
+                Err(_) => return false,
+            }
+        };
+        full_path
+            .as_os_str()
+            .encode_wide()
+            .count()
+            .saturating_add(4)
+            < 260
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dst;
+        false
+    }
 }
 
-fn use_msvc_response_file(program: &Path, objs: &[Cow<'_, Path>]) -> bool {
-    supports_msvc_response_files(program)
+fn use_msvc_response_file(program: &Path, dst: &Path, objs: &[Cow<'_, Path>]) -> bool {
+    supports_msvc_response_files(program, dst)
         && objs.iter().fold(0usize, |len, obj| {
             len.saturating_add(obj.as_os_str().len())
         }) > 4000

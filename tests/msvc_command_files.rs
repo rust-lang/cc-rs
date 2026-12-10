@@ -31,6 +31,139 @@ mod windows {
         assert!(!test.td.path().join("out1").exists());
     }
 
+    fn boundary_out_dir(root: &Path, archive_length: usize) -> std::path::PathBuf {
+        use std::os::windows::ffi::OsStrExt;
+
+        // Include a surrogate pair so the guard must count UTF-16 units rather
+        // than UTF-8 bytes or Unicode scalar values. "libfoo.a" adds nine units
+        // including the separator.
+        let padding = archive_length - 9 - root.as_os_str().encode_wide().count() - 1 - 4;
+        let out = root.join(format!("测试😀{}", "x".repeat(padding)));
+        std::fs::create_dir(&out).unwrap();
+        assert_eq!(
+            out.join("libfoo.a").as_os_str().encode_wide().count(),
+            archive_length
+        );
+        out
+    }
+
+    #[test]
+    fn long_command_file_paths_fall_back_to_batches() {
+        for archive_length in 255..=259 {
+            for (relative, user_flags) in [(false, false), (false, true), (true, false)] {
+                let test = support::Test::msvc();
+                let current = std::env::current_dir().unwrap();
+                // CARGO_TARGET_TMPDIR may be outside the working directory,
+                // or on another drive. Keep the relative-output fixture here.
+                let output_root = tempfile::tempdir_in(&current).unwrap();
+                let out = boundary_out_dir(output_root.path(), archive_length);
+                let dir = if relative {
+                    out.strip_prefix(&current).unwrap()
+                } else {
+                    &out
+                };
+                let names = ["x".repeat(3000), "y".repeat(3000)];
+                let mut build = test.gcc();
+                // Keep invocation logs outside the deliberately long output path.
+                let logs =
+                    std::env::join_paths((0..4).map(|i| test.td.path().join(format!("out{i}"))))
+                        .unwrap();
+                build
+                    .out_dir(dir)
+                    .env("CC_SHIM_OUT_DIR", &out)
+                    .env("CC_SHIM_OUT_FILES", logs);
+                if user_flags {
+                    build.ar_flag("-nologo");
+                }
+                build.try_create_archive("foo", &names).unwrap();
+                if archive_length == 255 {
+                    test.cmd(0)
+                        .must_have(format!("@{}", dir.join("libfoo.a.rsp").display()));
+                    assert!(out.join("libfoo.a.rsp").exists());
+                    assert!(!test.td.path().join("out1").exists());
+                } else {
+                    test.cmd(0).must_have(&names[0]).must_not_have(&names[1]);
+                    test.cmd(1).must_have(&names[1]);
+                    assert!(!out.join("libfoo.a.rsp").exists());
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn native_msvc_long_archive_paths() {
+        let _env = support::GlobalEnv::lock();
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("item.c");
+        std::fs::write(&source, "int item(void) { return 1; }\n").unwrap();
+        let mut build = cc::Build::new();
+        build
+            .host("x86_64-pc-windows-msvc")
+            .target("x86_64-pc-windows-msvc")
+            .out_dir(temp.path())
+            .opt_level(0)
+            .debug(false)
+            .inherit_rustflags(false)
+            .cargo_metadata(false)
+            .file(source);
+        let compiler = build.get_compiler();
+        if !compiler.is_like_msvc() || compiler.is_like_clang_cl() {
+            return;
+        }
+        build
+            .archiver(compiler.path().with_file_name("lib.exe"))
+            .ar_flag("-nologo")
+            .ar_flag("/ignore:4006");
+        let object = build.try_compile_intermediates().unwrap().remove(0);
+        let objects: Vec<_> = (0..80)
+            .map(|i| {
+                let path = temp
+                    .path()
+                    .join(format!("item-{i:03}-{}.obj", "x".repeat(50)));
+                std::fs::copy(&object, &path).unwrap();
+                path
+            })
+            .collect();
+        for archive_length in 255..=259 {
+            let out = boundary_out_dir(temp.path(), archive_length);
+            let library = build
+                .clone()
+                .out_dir(&out)
+                .try_create_archive("foo", &objects)
+                .unwrap();
+            assert_eq!(out.join("libfoo.a.rsp").exists(), archive_length == 255);
+            let listing = build
+                .get_archiver()
+                .arg("/list")
+                .arg(library)
+                .output()
+                .unwrap();
+            assert!(
+                listing.status.success(),
+                "{}",
+                String::from_utf8_lossy(&listing.stderr)
+            );
+            assert_eq!(
+                listing
+                    .stdout
+                    .split(|&b| b == b'\n')
+                    .filter(|line| !line.is_empty())
+                    .count(),
+                80
+            );
+        }
+        // A long library name can cross the same boundary with a short
+        // output directory and short compiler-generated object names.
+        use std::os::windows::ffi::OsStrExt;
+        let name = "z".repeat(257 - temp.path().as_os_str().encode_wide().count() - 6);
+        build.objects(&objects).try_compile(&name).unwrap();
+        let archive = temp.path().join(format!("lib{name}.a"));
+        assert_eq!(archive.as_os_str().encode_wide().count(), 257);
+        assert!(archive.is_file());
+        assert!(!temp.path().join(format!("lib{name}.a.rsp")).exists());
+    }
+
     #[test]
     fn large_msvc_object_lists_use_one_command_file() {
         for program in ["lib", "LLVM-LIB"] {
