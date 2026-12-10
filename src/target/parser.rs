@@ -449,6 +449,7 @@ impl<'a> TargetInfo<'a> {
             abi = "uwp";
         }
         if [
+            "powerpc64-oe-linux-gnu",
             "powerpc64-unknown-linux-gnu",
             "powerpc64-wrs-vxworks",
             "powerpc64-sony-ps3",
@@ -461,6 +462,7 @@ impl<'a> TargetInfo<'a> {
             "powerpc64-unknown-freebsd",
             "powerpc64-unknown-linux-musl",
             "powerpc64-unknown-openbsd",
+            "powerpc64le-oe-linux-gnu",
             "powerpc64le-unknown-freebsd",
             "powerpc64le-unknown-linux-gnu",
             "powerpc64le-unknown-linux-musl",
