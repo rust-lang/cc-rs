@@ -1,48 +1,12 @@
 //! Benchmarks of `cc::Build::try_compile` using a fake compiler.
 
-use std::any::Any;
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use cc::{BuildMessage, BuildMessageKind, BuildMessageLogger};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
-use tempfile::TempDir;
 
-const FAKE_COMPILER: &str = env!("CARGO_BIN_EXE_fake_compiler");
-const TARGET: &str = "x86_64-unknown-linux-gnu";
+mod common;
 
-struct DiscardLogger;
-
-impl BuildMessageLogger for DiscardLogger {
-    fn log(&self, _kind: BuildMessageKind, _msg: BuildMessage<'_>, _extra: &dyn Any) {}
-}
-
-fn write_sources(dir: &TempDir, count: usize) -> Vec<PathBuf> {
-    (0..count)
-        .map(|i| {
-            let path = dir.path().join(format!("file{i}.c"));
-            fs::write(&path, format!("int f{i}(void) {{ return {i}; }}\n"))
-                .expect("failed to write source file");
-            path
-        })
-        .collect()
-}
-
-fn new_build(dir: &TempDir, sources: &[PathBuf]) -> cc::Build {
-    let mut build = cc::Build::new();
-    build
-        .compiler(FAKE_COMPILER)
-        .archiver(FAKE_COMPILER)
-        .out_dir(dir.path())
-        .target(TARGET)
-        .host(TARGET)
-        .opt_level(0)
-        .cargo_metadata(false)
-        .cargo_warnings(false)
-        .files(sources);
-    build
-}
+use common::{new_build, write_sources, DiscardLogger};
 
 fn bench_file_count(c: &mut Criterion) {
     let mut group = c.benchmark_group("file_count");
