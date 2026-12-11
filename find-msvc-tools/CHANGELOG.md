@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.18](https://github.com/rust-lang/cc-rs/compare/find-msvc-tools-v0.1.17...find-msvc-tools-v0.1.18) - 2026-12-11
+
+### Fixed
+
+- support windows-bindgen 0.101 in gen-windows-sys-binding ([#2155](https://github.com/rust-lang/cc-rs/pull/2155))
+- *(find-msvc-tools)* stop registry key iteration after RegEnumKeyExW error ([#2142](https://github.com/rust-lang/cc-rs/pull/2142))
+
 ## [0.1.17](https://github.com/rust-lang/cc-rs/compare/find-msvc-tools-v0.1.16...find-msvc-tools-v0.1.17) - 2026-12-04
 
 ### Fixed
