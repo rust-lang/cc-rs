@@ -5069,6 +5069,8 @@ fn msvc_archive_arm64ec_members_are_relative_to_out_dir() {
 #[test]
 fn msvc_archive_batches_are_relative_to_out_dir() {
     let test = Test::msvc();
+    // Unknown wrappers retain batching rather than assuming @file support.
+    test.shim("custom-lib");
     // The archiver takes about 4000 bytes of paths at a time, so these go in
     // two batches: `foo.o` and the first, then the second and `Cargo.toml`,
     // which exists from the current directory.
@@ -5076,6 +5078,7 @@ fn msvc_archive_batches_are_relative_to_out_dir() {
         .map(|i| test.td.path().join(format!("{i:0>3000}.o")))
         .collect();
     test.gcc()
+        .archiver(test.td.path().join("custom-lib"))
         .file("foo.c")
         .object(&objects[0])
         .object(&objects[1])
@@ -5102,6 +5105,7 @@ fn msvc_archive_batches_are_relative_to_out_dir() {
 #[test]
 fn msvc_archive_batches_use_relative_path_lengths() {
     let test = Test::msvc();
+    test.shim("custom-lib");
 
     // Two relative object names fit within the 4000-byte batch limit,
     // but their absolute paths do not. Batching must use the paths
@@ -5109,7 +5113,10 @@ fn msvc_archive_batches_use_relative_path_lengths() {
     let names: Vec<_> = (0..3).map(|i| format!("{i:0>1997}.o")).collect();
     let objects: Vec<_> = names.iter().map(|name| test.td.path().join(name)).collect();
 
-    test.gcc().try_create_archive("foo", &objects).unwrap();
+    test.gcc()
+        .archiver(test.td.path().join("custom-lib"))
+        .try_create_archive("foo", &objects)
+        .unwrap();
 
     test.cmd(0)
         .must_have_in_order(&names[0], &names[1])
