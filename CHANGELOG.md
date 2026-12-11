@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.13.0...cc-v1.14.0) - 2026-12-11
+
+### Added
+
+- *(msvc)* use command files for large archives ([#2163](https://github.com/rust-lang/cc-rs/pull/2163))
+- add external header include directories ([#2153](https://github.com/rust-lang/cc-rs/pull/2153))
+
+### Fixed
+
+- *(target-parsing)* set ELFv1/ELFv2 ABI for powerpc64{,le}-oe-linux-gnu ([#2160](https://github.com/rust-lang/cc-rs/pull/2160))
+- support windows-bindgen 0.101 in gen-windows-sys-binding ([#2155](https://github.com/rust-lang/cc-rs/pull/2155))
+- *(emscripten)* use emcc.exe on Windows ([#2151](https://github.com/rust-lang/cc-rs/pull/2151))
+- *(find-msvc-tools)* stop registry key iteration after RegEnumKeyExW error ([#2142](https://github.com/rust-lang/cc-rs/pull/2142))
+- *(msvc)* make archive batching independent of output directory length ([#2149](https://github.com/rust-lang/cc-rs/pull/2149))
+
+### Other
+
+- benchmark compiler detection and flag support checks ([#2156](https://github.com/rust-lang/cc-rs/pull/2156))
+- Regenerate target info ([#2158](https://github.com/rust-lang/cc-rs/pull/2158))
+- add cc-bench crate with fake-compiler benchmarks ([#2150](https://github.com/rust-lang/cc-rs/pull/2150))
+
 ## [1.13.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.12.0...cc-v1.13.0) - 2026-12-04
 
 ### Added
