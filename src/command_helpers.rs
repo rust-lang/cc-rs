@@ -32,6 +32,7 @@ pub(crate) struct CargoOutput {
     /// Whether the command only detects something, so cc recovers when it
     /// fails. Passed to the logger with a failed command.
     is_detection_cmd: bool,
+    pub(crate) cross_compile_target: Option<Arc<str>>,
     checked_dbg_var: Arc<AtomicBool>,
 }
 
@@ -59,6 +60,7 @@ impl CargoOutput {
             },
             logger: None,
             is_detection_cmd: false,
+            cross_compile_target: None,
             checked_dbg_var: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -183,6 +185,7 @@ pub(crate) struct StderrForwarder {
     bytes_available_failed: bool,
     /// number of bytes buffered in inner
     bytes_buffered: usize,
+    missing_stdio: bool,
 }
 
 const MIN_BUFFER_CAPACITY: usize = 100;
@@ -196,10 +199,22 @@ impl StderrForwarder {
                 .map(|stderr| (stderr, Vec::with_capacity(MIN_BUFFER_CAPACITY))),
             cargo_output: cargo_output.clone(),
             bytes_buffered: 0,
+            missing_stdio: false,
             #[cfg(feature = "parallel")]
             is_non_blocking: false,
             #[cfg(feature = "parallel")]
             bytes_available_failed: false,
+        }
+    }
+
+    /// Suggest checking target headers only after a real compilation fails.
+    pub(crate) fn print_failure_hint(&self) {
+        if self.missing_stdio {
+            if let Some(target) = &self.cargo_output.cross_compile_target {
+                self.cargo_output.print_warning(&format_args!(
+                    "when cross-compiling for {target}, check that the target C library headers are available and that the compiler's sysroot and include paths point to them; selecting a target does not supply its headers"
+                ));
+            }
         }
     }
 
@@ -236,6 +251,8 @@ impl StderrForwarder {
                         // On Windows, if we get an error then the pipe is broken, so flush
                         // the buffer and bail.
                         if self.bytes_buffered > 0 {
+                            self.missing_stdio |= self.cargo_output.cross_compile_target.is_some()
+                                && missing_stdio_header(&buffer[..self.bytes_buffered]);
                             self.cargo_output
                                 .forward_stderr_line(&buffer[..self.bytes_buffered], cmd);
                         }
@@ -277,6 +294,8 @@ impl StderrForwarder {
                         // Only forward complete lines, leave the rest in the buffer.
                         if let Some((b'\n', line)) = line.split_last() {
                             consumed += line.len() + 1;
+                            self.missing_stdio |= self.cargo_output.cross_compile_target.is_some()
+                                && missing_stdio_header(line);
                             self.cargo_output.forward_stderr_line(line, cmd);
                         }
                     }
@@ -289,6 +308,8 @@ impl StderrForwarder {
                 res => {
                     // End of stream: flush remaining data and bail.
                     if self.bytes_buffered > 0 {
+                        self.missing_stdio |= self.cargo_output.cross_compile_target.is_some()
+                            && missing_stdio_header(&buffer[..self.bytes_buffered]);
                         self.cargo_output
                             .forward_stderr_line(&buffer[..self.bytes_buffered], cmd);
                     }
@@ -329,6 +350,31 @@ impl StderrForwarder {
     }
 }
 
+// Recognize the observed Clang diagnostic, not source excerpts or arbitrary
+// missing project headers. Other compiler formats need their own evidence.
+fn missing_stdio_header(line: &[u8]) -> bool {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let Ok(line) = std::str::from_utf8(line) else {
+        return false;
+    };
+    // Clang prints source excerpts as `    1 | source text`. A comment in
+    // that source can itself contain a diagnostic-looking location.
+    if let Some((prefix, _)) = line.split_once('|') {
+        let prefix = prefix.trim();
+        if !prefix.is_empty() && prefix.bytes().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    let Some(location) = line.strip_suffix(": fatal error: 'stdio.h' file not found") else {
+        return false;
+    };
+    let mut parts = location.rsplitn(3, ':');
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    matches!((parts.next(), parts.next(), parts.next()),
+        (Some(column), Some(line), Some(file))
+            if is_number(column) && is_number(line) && !file.is_empty())
+}
+
 fn write_warning(line: &[u8]) {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
@@ -342,7 +388,8 @@ fn wait_on_child(
     child: &mut Child,
     cargo_output: &CargoOutput,
 ) -> Result<(), Error> {
-    StderrForwarder::new(child, cargo_output).forward_all(cmd);
+    let mut stderr_forwarder = StderrForwarder::new(child, cargo_output);
+    stderr_forwarder.forward_all(cmd);
 
     let status = match child.wait() {
         Ok(s) => s,
@@ -362,6 +409,7 @@ fn wait_on_child(
     if status.success() {
         Ok(())
     } else {
+        stderr_forwarder.print_failure_hint();
         Err(cargo_output.command_failed(cmd, status))
     }
 }

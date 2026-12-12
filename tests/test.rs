@@ -5665,3 +5665,138 @@ fn build_env_last_value_wins() {
 
     test.cmd(0).must_have("-mmacosx-version-min=12.0");
 }
+
+/// Cross-compilation advice follows a failed Clang standard-header include,
+/// without blaming ordinary source errors or leaking between child commands.
+#[test]
+fn cross_compile_missing_header_hint() {
+    use cc::{BuildMessage, BuildMessageKind, BuildMessageLogger};
+    use std::{
+        any::Any,
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Default)]
+    struct Messages(Mutex<Vec<(bool, String)>>);
+    impl BuildMessageLogger for Messages {
+        fn log(&self, kind: BuildMessageKind, message: BuildMessage<'_>, _: &dyn Any) {
+            self.0.lock().unwrap().push((
+                matches!(kind, BuildMessageKind::GeneralWarning),
+                message.to_string(),
+            ));
+        }
+    }
+    let diagnostic = format!(
+        "{}:1:10: fatal error: 'stdio.h' file not found\r\n",
+        "long-path/".repeat(30)
+    );
+    for mode in [
+        "failure",
+        "unterminated",
+        "success",
+        "native",
+        "project-header",
+        "syntax",
+        "source-excerpt",
+        "gnu",
+        "warnings-disabled",
+        "probe",
+        "archive",
+        "mixed",
+    ] {
+        let test = if mode == "gnu" {
+            Test::gnu()
+        } else {
+            Test::clang()
+        };
+        let messages = Arc::new(Messages::default());
+        let mut build = test.gcc();
+        build
+            .compiler(
+                test.td
+                    .path()
+                    .join(if mode == "gnu" { "cc" } else { "clang" }),
+            )
+            .archiver(test.td.path().join("ar"))
+            .host("x86_64-unknown-linux-gnu")
+            .target(if mode == "native" {
+                "x86_64-unknown-linux-gnu"
+            } else {
+                "aarch64-unknown-linux-gnu"
+            })
+            .file("bad.c")
+            .cargo_metadata(false)
+            .cargo_warnings(mode != "warnings-disabled")
+            .message_logger(Some(messages.clone()));
+        let text = match mode {
+            "project-header" => diagnostic.replace("stdio.h", "project.h"),
+            "syntax" => "bad.c:1:10: error: expected expression\n".to_owned(),
+            "source-excerpt" => {
+                "    1 | // example.c:1:10: fatal error: 'stdio.h' file not found\n".to_owned()
+            }
+            "unterminated" => diagnostic.trim_end().to_owned(),
+            _ => diagnostic.clone(),
+        };
+        build.env("CC_SHIM_FAILURE_STDERR", &text);
+        match mode {
+            "success" => {
+                build.env("CC_SHIM_STDERR", &text);
+            }
+            "probe" => {
+                build.env("CC_SHIM_FAIL_IF_ARG", "-unsupported");
+            }
+            "archive" => {
+                build
+                    .ar_flag("-testflag")
+                    .env("CC_SHIM_FAIL_IF_ARG", "-testflag");
+            }
+            "mixed" => {
+                // A successful command can print the same text. It must not
+                // cause advice for an unrelated failing command's syntax error.
+                build
+                    .file("good.c")
+                    .env("CC_SHIM_STDERR", &diagnostic)
+                    .env(
+                        "CC_SHIM_FAILURE_STDERR",
+                        "bad.c:1:10: error: expected expression\n",
+                    )
+                    .env("CC_SHIM_FAIL_IF_ARG", "bad.c");
+            }
+            _ => {
+                build.env("CC_SHIM_FAIL_IF_ARG", "bad.c");
+            }
+        }
+        if mode == "probe" {
+            assert!(!build.is_flag_supported("-unsupported").unwrap());
+        } else if mode == "archive" {
+            assert!(build.try_compile("foo").is_err());
+        } else {
+            // With the parallel feature, exercise its distinct completion path.
+            if mode != "mixed" {
+                build.file("second.c");
+            }
+            let result = build.try_compile_intermediates();
+            assert_eq!(result.is_ok(), mode == "success", "{mode}: {result:?}");
+            if let Err(error) = result {
+                assert!(error
+                    .to_string()
+                    .contains("command did not execute successfully"));
+            }
+        }
+        let log = messages.0.lock().unwrap();
+        let hints: Vec<_> = log
+            .iter()
+            .filter(|(general, text)| *general && text.starts_with("when cross-compiling for "))
+            .collect();
+        let expected = matches!(mode, "failure" | "unterminated" | "warnings-disabled");
+        assert_eq!(hints.len(), usize::from(expected), "{mode}: {log:?}");
+        if expected {
+            assert!(hints[0].1.contains("aarch64-unknown-linux-gnu"));
+            assert!(
+                log.iter().any(|(general, text)| !general
+                    && text.contains("fatal error: 'stdio.h' file not found")),
+                "{mode}: original diagnostic lost"
+            );
+        }
+    }
+}

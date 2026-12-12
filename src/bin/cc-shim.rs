@@ -156,7 +156,11 @@ fn main() -> ExitCode {
     // Allow tests to make the shim fail when a specific arg is present.
     if let Ok(fail_arg) = env::var("CC_SHIM_FAIL_IF_ARG") {
         if args.iter().any(|a| a.as_str() == fail_arg) {
-            eprintln!("{program}: simulated failure for arg '{fail_arg}'");
+            if let Ok(message) = env::var("CC_SHIM_FAILURE_STDERR") {
+                eprint!("{message}");
+            } else {
+                eprintln!("{program}: simulated failure for arg '{fail_arg}'");
+            }
             return ExitCode::FAILURE;
         }
     }
