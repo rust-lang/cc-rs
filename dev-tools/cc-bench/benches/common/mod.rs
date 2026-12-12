@@ -3,12 +3,21 @@
 use std::any::Any;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use cc::{BuildMessage, BuildMessageKind, BuildMessageLogger};
+use criterion::Criterion;
 use tempfile::TempDir;
 
 pub const FAKE_COMPILER: &str = env!("CARGO_BIN_EXE_fake_compiler");
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
+
+pub fn config() -> Criterion {
+    Criterion::default()
+        .significance_level(0.01)
+        .noise_threshold(0.10)
+        .measurement_time(Duration::from_secs(10))
+}
 
 pub struct DiscardLogger;
 
