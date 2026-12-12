@@ -4,7 +4,7 @@ use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criteri
 
 mod common;
 
-use common::new_build;
+use common::{config, new_build};
 
 fn flag_names(count: usize) -> Vec<String> {
     (0..count).map(|i| format!("-fbench-flag-{i}")).collect()
@@ -58,12 +58,11 @@ fn bench_flag_check_warm(c: &mut Criterion) {
 mod harness {
     use super::*;
 
-    criterion_group!(
-        benches,
-        bench_detect_compiler,
-        bench_flag_check_cold,
-        bench_flag_check_warm
-    );
+    criterion_group! {
+        name = benches;
+        config = config();
+        targets = bench_detect_compiler, bench_flag_check_cold, bench_flag_check_warm
+    }
 }
 
 criterion_main!(harness::benches);

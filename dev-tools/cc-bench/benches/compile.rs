@@ -6,7 +6,7 @@ use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 
 mod common;
 
-use common::{new_build, write_sources, DiscardLogger};
+use common::{config, new_build, write_sources, DiscardLogger};
 
 fn bench_file_count(c: &mut Criterion) {
     let mut group = c.benchmark_group("file_count");
@@ -43,7 +43,11 @@ fn bench_stderr_size(c: &mut Criterion) {
 mod harness {
     use super::*;
 
-    criterion_group!(benches, bench_file_count, bench_stderr_size);
+    criterion_group! {
+        name = benches;
+        config = config();
+        targets = bench_file_count, bench_stderr_size
+    }
 }
 
 criterion_main!(harness::benches);
