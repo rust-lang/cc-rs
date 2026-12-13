@@ -9,11 +9,16 @@ use cc::{BuildMessage, BuildMessageKind, BuildMessageLogger};
 use criterion::Criterion;
 use tempfile::TempDir;
 
+mod cpu_time;
+
+pub use cpu_time::CpuTime;
+
 pub const FAKE_COMPILER: &str = env!("CARGO_BIN_EXE_fake_compiler");
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 
-pub fn config() -> Criterion {
+pub fn config() -> Criterion<CpuTime> {
     Criterion::default()
+        .with_measurement(CpuTime)
         .significance_level(0.01)
         .noise_threshold(0.10)
         .measurement_time(Duration::from_secs(10))

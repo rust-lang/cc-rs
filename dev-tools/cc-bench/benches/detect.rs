@@ -4,13 +4,13 @@ use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criteri
 
 mod common;
 
-use common::{config, new_build};
+use common::{config, new_build, CpuTime};
 
 fn flag_names(count: usize) -> Vec<String> {
     (0..count).map(|i| format!("-fbench-flag-{i}")).collect()
 }
 
-fn bench_detect_compiler(c: &mut Criterion) {
+fn bench_detect_compiler(c: &mut Criterion<CpuTime>) {
     let dir = tempfile::tempdir().expect("failed to create temporary directory");
     c.bench_function("detect_compiler", |b| {
         b.iter_batched(
@@ -21,7 +21,7 @@ fn bench_detect_compiler(c: &mut Criterion) {
     });
 }
 
-fn bench_flag_check_cold(c: &mut Criterion) {
+fn bench_flag_check_cold(c: &mut Criterion<CpuTime>) {
     let mut group = c.benchmark_group("flag_check_cold");
     for count in [1, 2, 10] {
         let dir = tempfile::tempdir().expect("failed to create temporary directory");
@@ -43,7 +43,7 @@ fn bench_flag_check_cold(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_flag_check_warm(c: &mut Criterion) {
+fn bench_flag_check_warm(c: &mut Criterion<CpuTime>) {
     c.bench_function("flag_check_warm", |b| {
         let dir = tempfile::tempdir().expect("failed to create temporary directory");
         let build = new_build(&dir, &[]);

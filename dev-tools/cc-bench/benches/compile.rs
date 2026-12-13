@@ -6,9 +6,9 @@ use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 
 mod common;
 
-use common::{config, new_build, write_sources, DiscardLogger};
+use common::{config, new_build, write_sources, CpuTime, DiscardLogger};
 
-fn bench_file_count(c: &mut Criterion) {
+fn bench_file_count(c: &mut Criterion<CpuTime>) {
     let mut group = c.benchmark_group("file_count");
     for count in [1, 20] {
         let dir = tempfile::tempdir().expect("failed to create temporary directory");
@@ -22,7 +22,7 @@ fn bench_file_count(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_stderr_size(c: &mut Criterion) {
+fn bench_stderr_size(c: &mut Criterion<CpuTime>) {
     let mut group = c.benchmark_group("stderr_size");
     for bytes in [0, 1024, 100 * 1024] {
         let dir = tempfile::tempdir().expect("failed to create temporary directory");

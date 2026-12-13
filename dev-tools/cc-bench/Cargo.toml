@@ -19,5 +19,15 @@ cc = { path = "../.." }
 criterion = "0.7"
 tempfile = "3"
 
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.168"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [lints]
 workspace = true
