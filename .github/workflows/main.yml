@@ -280,7 +280,7 @@ jobs:
         shell: bash
         if: matrix.no_run
         run: |
-          cargo test --no-run --workspace --all-targets --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
+          cargo test --no-run --workspace --exclude cc-bench --all-targets --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
       - name: Compile and Run tests
         shell: bash
         if: ${{ ! matrix.no_run }}
@@ -360,9 +360,9 @@ jobs:
           build-warnings: ""
       - run: cargo update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test -Z build-std=std --no-run --workspace --target ${MATRIX_TARGET}
-      - run: cargo test -Z build-std=std --no-run --workspace --target ${MATRIX_TARGET} --release
-      - run: cargo test -Z build-std=std --no-run --workspace --target ${MATRIX_TARGET} --features parallel,compile-commands
+      - run: cargo test -Z build-std=std --no-run --workspace --exclude cc-bench --target ${MATRIX_TARGET}
+      - run: cargo test -Z build-std=std --no-run --workspace --exclude cc-bench --target ${MATRIX_TARGET} --release
+      - run: cargo test -Z build-std=std --no-run --workspace --exclude cc-bench --target ${MATRIX_TARGET} --features parallel,compile-commands
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
         uses: $/.github/actions/check-clean-git-working-tree
