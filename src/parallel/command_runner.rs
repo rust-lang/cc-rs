@@ -40,6 +40,7 @@ fn try_wait_on_child(
             if status.success() {
                 Ok(Some(()))
             } else {
+                stderr_forwarder.print_failure_hint();
                 Err(cargo_output.command_failed(cmd, status))
             }
         }

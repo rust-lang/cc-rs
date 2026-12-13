@@ -2734,6 +2734,12 @@ impl Build {
         // Every object is compiled with the same compiler and flags, so work
         // them out once.
         let compiler = self.try_get_compiler()?;
+        // Only actual Clang compilations get this context. Detection commands
+        // and archivers retain the original output configuration.
+        let mut cargo_output = self.cargo_output.clone();
+        if compiler.is_like_clang() && !self.cuda && self.get_is_cross_compile().unwrap_or(false) {
+            cargo_output.cross_compile_target = Some(Arc::from(self.get_raw_target()?));
+        }
         // Likewise for the assembler of `.asm` files, once the first one needs it.
         let mut msvc_asm_tool = None;
         let compile_command_dir = self.compile_command_dir();
@@ -2748,14 +2754,14 @@ impl Build {
         #[cfg(feature = "parallel")]
         if objs.len() > 1 {
             return parallel::run_commands_in_parallel(
-                &self.cargo_output,
+                &cargo_output,
                 &mut objs.iter().map(&mut create_cmd),
             );
         }
 
         for obj in objs {
             let mut cmd = create_cmd(obj)?;
-            run(&mut cmd, &self.cargo_output)?;
+            run(&mut cmd, &cargo_output)?;
         }
 
         Ok(())
