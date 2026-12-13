@@ -5691,6 +5691,15 @@ fn cross_compile_missing_header_hint() {
         "long-path/".repeat(30)
     );
     for mode in [
+        "bits-header",
+        "gnu-header",
+        "sys-header",
+        "asm-header",
+        "prefix-only",
+        "near-prefix",
+        "absolute-header",
+        "parent-relative-header",
+        "prefix-traversal",
         "failure",
         "unterminated",
         "success",
@@ -5728,6 +5737,19 @@ fn cross_compile_missing_header_hint() {
             .cargo_metadata(false)
             .cargo_warnings(mode != "warnings-disabled")
             .message_logger(Some(messages.clone()));
+        let header = match mode {
+            "bits-header" => "bits/libc-header-start.h",
+            "gnu-header" => "gnu/stubs.h",
+            "sys-header" => "sys/types.h",
+            "asm-header" => "asm/types.h",
+            "prefix-only" => "bits/",
+            "near-prefix" => "bits-extra/project.h",
+            "absolute-header" => "/project/sys/types.h",
+            "parent-relative-header" => "../sys/types.h",
+            "prefix-traversal" => "bits/../project.h",
+            _ => "stdio.h",
+        };
+        let diagnostic = diagnostic.replace("stdio.h", header);
         let text = match mode {
             "project-header" => diagnostic.replace("stdio.h", "project.h"),
             "syntax" => "bad.c:1:10: error: expected expression\n".to_owned(),
@@ -5788,13 +5810,22 @@ fn cross_compile_missing_header_hint() {
             .iter()
             .filter(|(general, text)| *general && text.starts_with("when cross-compiling for "))
             .collect();
-        let expected = matches!(mode, "failure" | "unterminated" | "warnings-disabled");
+        let expected = matches!(
+            mode,
+            "failure"
+                | "unterminated"
+                | "warnings-disabled"
+                | "bits-header"
+                | "gnu-header"
+                | "sys-header"
+                | "asm-header"
+        );
         assert_eq!(hints.len(), usize::from(expected), "{mode}: {log:?}");
         if expected {
             assert!(hints[0].1.contains("aarch64-unknown-linux-gnu"));
             assert!(
                 log.iter().any(|(general, text)| !general
-                    && text.contains("fatal error: 'stdio.h' file not found")),
+                    && text.contains(&format!("fatal error: '{header}' file not found"))),
                 "{mode}: original diagnostic lost"
             );
         }
