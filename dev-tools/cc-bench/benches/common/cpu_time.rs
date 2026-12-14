@@ -58,41 +58,11 @@ fn children_time() -> Duration {
     duration(usage.ru_utime) + duration(usage.ru_stime)
 }
 
-#[cfg(windows)]
-fn now() -> Duration {
-    use std::ptr;
-    use std::sync::OnceLock;
-
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-        QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
-    static JOB: OnceLock<usize> = OnceLock::new();
-    let job = *JOB.get_or_init(|| {
-        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-        assert!(!job.is_null(), "failed to create a job object");
-        let result = unsafe { AssignProcessToJobObject(job, GetCurrentProcess()) };
-        assert_ne!(result, 0, "failed to assign the process to the job object");
-        job as usize
-    });
-
-    let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
-    let result = unsafe {
-        QueryInformationJobObject(
-            job as _,
-            JobObjectBasicAccountingInformation,
-            ptr::addr_of_mut!(info).cast(),
-            std::mem::size_of_val(&info) as u32,
-            ptr::null_mut(),
-        )
-    };
-    assert_ne!(result, 0, "failed to query the job object");
-    Duration::from_nanos((info.TotalUserTime + info.TotalKernelTime) as u64 * 100)
-}
-
-#[cfg(not(any(unix, windows)))]
+// Windows could read the CPU time of the process and its children from a job
+// object, but that accounting advances in clock ticks (15.625 ms by default),
+// which is too coarse for these benchmarks. So it measures wall time, like the
+// other non-Unix targets.
+#[cfg(not(unix))]
 fn now() -> Duration {
     use std::sync::OnceLock;
     use std::time::Instant;
