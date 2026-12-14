@@ -23,7 +23,7 @@ tempfile = "3"
 libc = "0.2.168"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Security",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
