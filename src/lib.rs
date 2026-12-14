@@ -202,6 +202,12 @@
 //! this order, so the more specific flags come last. The other variables listed
 //! above are only read as written, without prefixes or suffixes.
 //!
+//! For C and C++, `cc` passes flags from [`Build::flag`] and
+//! [`Build::flag_if_supported`] before those from `CPPFLAGS`, followed by
+//! `CFLAGS` (C) or `CXXFLAGS` (C++). For example, if a build script calls
+//! `.flag("-O0")` and the user sets `CFLAGS=-O3`, GCC and Clang receive
+//! `-O3` after `-O0` and compile the C code with optimization enabled.
+//!
 //! If none of these variables exist, cc-rs uses built-in defaults.
 //!
 //! The compiler also reads some variables by itself, such as `CPATH` for GCC
@@ -896,7 +902,10 @@ impl Build {
         self
     }
 
-    /// Add an arbitrary flag to the invocation of the compiler
+    /// Add an arbitrary flag to the invocation of the compiler.
+    ///
+    /// Flags from the [environment](crate#external-configuration-via-environment-variables)
+    /// (`CPPFLAGS` and `CFLAGS` or `CXXFLAGS`) come later and can override this flag.
     ///
     /// # Example
     ///
