@@ -51,6 +51,16 @@ pub(crate) struct Reactor {
         target_os = "openbsd"
     ))]
     kqueue: Cell<Option<OwnedFd>>,
+    /// Set once the kqueue couldn't be created or drained, so it isn't tried
+    /// again: child exits are then only noticed through the timeout.
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    no_kqueue: Cell<bool>,
 }
 
 pub(crate) struct Registration<'a> {
@@ -161,13 +171,17 @@ impl Reactor {
         target_os = "openbsd"
     ))]
     fn register_proc_kevent(&self, child: &Child) {
-        // If it can't be created, it is tried again for the next child.
+        if self.no_kqueue.get() {
+            return;
+        }
         let kqueue = cell_modify(&self.kqueue, |kqueue| {
             if let Some(kqueue) = kqueue {
                 return Some(kqueue.as_raw_fd());
             }
             let fd = unsafe { libc::kqueue() };
             if fd < 0 {
+                // Only tried once, like a `OnceCell`.
+                self.no_kqueue.set(true);
                 return None;
             }
             *kqueue = Some(unsafe { OwnedFd::from_raw_fd(fd) });
@@ -200,9 +214,8 @@ impl Reactor {
     /// to be polled for, so that the kqueue isn't readable for them anymore.
     ///
     /// If that fails, the kqueue is closed instead, as it would otherwise
-    /// keep waking every wait at once. The children registered with it are
-    /// then only noticed through the timeout, and the next child creates a
-    /// new one.
+    /// keep waking every wait at once, and isn't used again. The children
+    /// are then only noticed through the timeout.
     #[cfg(any(
         target_vendor = "apple",
         target_os = "freebsd",
@@ -241,6 +254,7 @@ impl Reactor {
                     }
                     self.remove_fd(fd);
                     *kqueue = None;
+                    self.no_kqueue.set(true);
                     return;
                 }
                 // Fewer than asked for: there are no more.
