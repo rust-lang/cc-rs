@@ -275,7 +275,7 @@ jobs:
       - name: Build and run binaries and tests
         shell: bash
         run: |
-          cargo build --bins --tests --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
+          cargo build --bins --tests --workspace --exclude cc-bench --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
       - name: Compile all test targets but not run
         shell: bash
         if: matrix.no_run
@@ -284,11 +284,11 @@ jobs:
       - name: Compile and Run tests
         shell: bash
         if: ${{ ! matrix.no_run }}
-        run: cargo nextest run --workspace --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
+        run: cargo nextest run --workspace --exclude cc-bench --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
       - name: Run doc tests
         shell: bash
         if: ${{ ! matrix.no_run }}
-        run: cargo test --doc --workspace --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
+        run: cargo test --doc --workspace --exclude cc-bench --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
         uses: $/.github/actions/check-clean-git-working-tree
