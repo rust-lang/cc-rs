@@ -18,8 +18,8 @@ impl Reactor {
         Ok(Registration(PhantomData))
     }
 
-    pub(crate) fn register_child(&self, _child: &Child) -> io::Result<ChildRegistration<'_>> {
-        Ok(ChildRegistration(PhantomData))
+    pub(crate) fn register_child(&self, _child: &Child) -> ChildRegistration<'_> {
+        ChildRegistration(PhantomData)
     }
 
     pub(crate) fn wait_with_timeout(&self, timeout: Duration) -> io::Result<()> {

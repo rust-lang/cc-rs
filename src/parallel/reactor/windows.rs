@@ -46,13 +46,13 @@ impl Reactor {
     }
 
     /// Wake [`Reactor::wait_with_timeout`] when `child` exits.
-    pub(crate) fn register_child(&self, child: &Child) -> io::Result<ChildRegistration<'_>> {
+    pub(crate) fn register_child(&self, child: &Child) -> ChildRegistration<'_> {
         let handle = child.as_raw_handle();
         cell_push(&self.handles, handle);
-        Ok(ChildRegistration {
+        ChildRegistration {
             reactor: self,
             handle,
-        })
+        }
     }
 
     /// Wake [`Reactor::wait_with_timeout`] when `semaphore` has a count to

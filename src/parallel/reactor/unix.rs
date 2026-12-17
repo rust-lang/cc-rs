@@ -4,6 +4,7 @@ use std::{
     marker::PhantomData,
     os::unix::io::{AsRawFd, RawFd},
     process::{Child, ChildStderr},
+    thread,
     time::Duration,
 };
 
@@ -50,6 +51,16 @@ pub(crate) struct Reactor {
         target_os = "openbsd"
     ))]
     kqueue: Cell<Option<OwnedFd>>,
+    /// Set once the kqueue couldn't be created or drained, so it isn't tried
+    /// again: child exits are then only noticed through the timeout.
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    no_kqueue: Cell<bool>,
 }
 
 pub(crate) struct Registration<'a> {
@@ -100,7 +111,10 @@ impl Reactor {
     /// be waited for. Otherwise its exit is only noticed through its stderr
     /// being closed, which a process it started may keep open, or the
     /// timeout.
-    pub(crate) fn register_child(&self, _child: &Child) -> io::Result<ChildRegistration<'_>> {
+    ///
+    /// Only a wake-up, so failing to set it up, such as when out of file
+    /// descriptors, isn't an error: the exit is then noticed the same way.
+    pub(crate) fn register_child(&self, _child: &Child) -> ChildRegistration<'_> {
         // Nothing to undo when it is dropped: the event is deleted once
         // returned, or with the kqueue.
         #[cfg(any(
@@ -110,17 +124,17 @@ impl Reactor {
             target_os = "netbsd",
             target_os = "openbsd"
         ))]
-        self.register_proc_kevent(_child)?;
+        self.register_proc_kevent(_child);
 
-        Ok(ChildRegistration {
+        ChildRegistration {
             #[cfg(any(target_os = "linux", target_os = "android"))]
-            pidfd: self.register_pidfd(_child)?,
+            pidfd: self.register_pidfd(_child),
             _reactor: PhantomData,
-        })
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn register_pidfd(&self, child: &Child) -> io::Result<Option<(&Self, OwnedFd)>> {
+    fn register_pidfd(&self, child: &Child) -> Option<(&Self, OwnedFd)> {
         if !self.no_pidfd.get() {
             // Not yet waited on, so the pid is still the child's.
             let ret = unsafe {
@@ -134,21 +148,19 @@ impl Reactor {
                 // Always close-on-exec.
                 let pidfd = unsafe { OwnedFd::from_raw_fd(ret as RawFd) };
                 self.add_fd(pidfd.as_raw_fd());
-                return Ok(Some((self, pidfd)));
+                return Some((self, pidfd));
             }
-            let err = io::Error::last_os_error();
+            // Other errors, such as `EMFILE` or `ENOMEM`, may not happen
+            // next time.
             if matches!(
-                err.raw_os_error(),
+                io::Error::last_os_error().raw_os_error(),
                 Some(libc::ENOSYS | libc::EPERM | libc::EACCES)
             ) {
                 self.no_pidfd.set(true);
-                return Ok(None);
             }
-
-            return Err(err);
         }
 
-        Ok(None)
+        None
     }
 
     #[cfg(any(
@@ -158,19 +170,27 @@ impl Reactor {
         target_os = "netbsd",
         target_os = "openbsd"
     ))]
-    fn register_proc_kevent(&self, child: &Child) -> io::Result<()> {
+    fn register_proc_kevent(&self, child: &Child) {
+        if self.no_kqueue.get() {
+            return;
+        }
         let kqueue = cell_modify(&self.kqueue, |kqueue| {
             if let Some(kqueue) = kqueue {
-                return Ok(kqueue.as_raw_fd());
+                return Some(kqueue.as_raw_fd());
             }
             let fd = unsafe { libc::kqueue() };
             if fd < 0 {
-                return Err(io::Error::last_os_error());
+                // Only tried once, like a `OnceCell`.
+                self.no_kqueue.set(true);
+                return None;
             }
             *kqueue = Some(unsafe { OwnedFd::from_raw_fd(fd) });
             self.add_fd(fd);
-            Ok(fd)
-        })?;
+            Some(fd)
+        });
+        let Some(kqueue) = kqueue else {
+            return;
+        };
 
         let change = libc::kevent {
             ident: child.id() as _,
@@ -185,22 +205,17 @@ impl Reactor {
         };
 
         // Only applies `change`: with no room for events, it doesn't wait for
-        // any, and a failure to apply it is returned as an error.
-        let ret = unsafe { libc::kevent(kqueue, &change, 1, ptr::null_mut(), 0, ptr::null()) };
-        if ret < 0 {
-            let err = io::Error::last_os_error();
-            // It has already exited, so there is nothing to wait for.
-            if err.raw_os_error() == Some(libc::ESRCH) {
-                return Ok(());
-            }
-            return Err(err);
-        }
-
-        Ok(())
+        // any. It fails with `ESRCH` if it has already exited, then there is
+        // nothing to wait for, and otherwise its exit is noticed without it.
+        unsafe { libc::kevent(kqueue, &change, 1, ptr::null_mut(), 0, ptr::null()) };
     }
 
     /// Consumes the child exits so far, which are what the futures are about
     /// to be polled for, so that the kqueue isn't readable for them anymore.
+    ///
+    /// If that fails, the kqueue is closed instead, as it would otherwise
+    /// keep waking every wait at once, and isn't used again. The children
+    /// are then only noticed through the timeout.
     #[cfg(any(
         target_vendor = "apple",
         target_os = "freebsd",
@@ -208,10 +223,11 @@ impl Reactor {
         target_os = "netbsd",
         target_os = "openbsd"
     ))]
-    fn drain_kqueue(&self) -> io::Result<()> {
+    fn drain_kqueue(&self) {
         cell_modify(&self.kqueue, |kqueue| {
-            let Some(kqueue) = kqueue else {
-                return Ok(());
+            let fd = match kqueue {
+                Some(kqueue) => kqueue.as_raw_fd(),
+                None => return,
             };
             const N: usize = 64;
             // Only written to by `kevent`, never read.
@@ -224,7 +240,7 @@ impl Reactor {
                 // No changes, up to `N` events, without waiting.
                 let n = unsafe {
                     libc::kevent(
-                        kqueue.as_raw_fd(),
+                        fd,
                         ptr::null(),
                         0,
                         events.as_mut_ptr().cast(),
@@ -233,32 +249,41 @@ impl Reactor {
                     )
                 };
                 if n < 0 {
-                    return Err(io::Error::last_os_error());
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    self.remove_fd(fd);
+                    *kqueue = None;
+                    self.no_kqueue.set(true);
+                    return;
                 }
                 // Fewer than asked for: there are no more.
                 if n < N as _ {
-                    return Ok(());
+                    return;
                 }
             }
         })
     }
 
+    /// Waits for any registration to be ready, or for `timeout`.
+    ///
+    /// Everything it waits for is only a wake-up, so if `poll` fails, such
+    /// as with `ENOMEM`, it sleeps for `timeout` instead.
     pub(crate) fn wait_with_timeout(&self, timeout: Duration) -> io::Result<()> {
-        let timeout = timeout.as_millis().try_into().unwrap_or(0);
-        let result = cell_modify(&self.poll_fds, |poll_fds| {
+        let millis = timeout.as_millis().try_into().unwrap_or(0);
+        let failed = cell_modify(&self.poll_fds, |poll_fds| {
             let ret = unsafe {
                 libc::poll(
                     poll_fds.as_mut_ptr(),
                     poll_fds.len() as libc::nfds_t,
-                    timeout,
+                    millis,
                 )
             };
-            if ret < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
+            ret < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
         });
+        if failed {
+            thread::sleep(timeout);
+        }
         #[cfg(any(
             target_vendor = "apple",
             target_os = "freebsd",
@@ -266,11 +291,8 @@ impl Reactor {
             target_os = "netbsd",
             target_os = "openbsd"
         ))]
-        let result = result.and_then(|()| self.drain_kqueue());
-        match result {
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(()),
-            result => result,
-        }
+        self.drain_kqueue();
+        Ok(())
     }
 }
 

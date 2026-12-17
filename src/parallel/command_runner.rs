@@ -173,7 +173,7 @@ pub(crate) fn run_commands_in_parallel(
                 .stderr()
                 .map(|stderr| reactor.register_stderr(stderr))
                 .transpose()?;
-            let child_registration = reactor.register_child(&child.0)?;
+            let child_registration = reactor.register_child(&child.0);
 
             cell_push(
                 &pendings,
