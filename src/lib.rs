@@ -279,11 +279,8 @@
 //! * Unix platforms require `cc` to be the C compiler. This can be found by
 //!   installing cc/clang on Linux distributions and Xcode on macOS, for example.
 //! * Windows platforms targeting MSVC (e.g. your target name ends in `-msvc`)
-//!   require Visual Studio to be installed. `cc-rs` attempts to locate it, and
-//!   if it fails, `cl.exe` is expected to be available in `PATH`. This can be
-//!   set up by running the appropriate developer tools shell.
-//!    * When using `prefer_clang_cl_over_msvc` or `CC_PREFER_CLANG_CL_OVER_MSVC`, make sure that the `C++ Clang compiler for Windows` component
-//!      is installed through the Visual Studio Installer, so that `cc-rs` can find `clang-cl.exe`.
+//!   need the MSVC build tools and a Windows SDK. See [Windows setup](#windows-msvc-and-clang-cl)
+//!   for installation, compiler selection and troubleshooting.
 //! * Windows platforms targeting MinGW (e.g. your target name ends in `-gnu`)
 //!   require `cc` to be available in `PATH`. We recommend the
 //!   [MinGW-w64](https://www.mingw-w64.org/) distribution.
@@ -294,6 +291,69 @@
 //!   only with 32-bit rust compiler.
 //!
 //! [msys2-help]: https://github.com/rust-lang/rust/blob/master/INSTALL.md#building-on-windows
+//!
+//! ## Windows MSVC and clang-cl
+//!
+//! 1. Install [Build Tools for Visual Studio] from **Tools for Visual Studio**
+//!    on the downloads page, or open **Visual Studio Installer** and modify an
+//!    existing Visual Studio installation. The standalone Build
+//!    Tools package provides the command-line tools without the IDE.
+//! 2. Select **Desktop development with C++**, including the MSVC build tools
+//!    for your target architecture and a Windows SDK. See Microsoft's
+//!    [C++ installation instructions]. Installing the installer alone does not
+//!    install the compiler or SDK.
+//! 3. For LLVM's MSVC-compatible driver, `clang-cl.exe`, select the optional
+//!    **C++ Clang compiler for Windows** component. Microsoft's
+//!    [Clang installation instructions] describe the available components.
+//!    Alternatively, use a standalone LLVM installation with `clang-cl.exe` in
+//!    `PATH`. Keep the MSVC tools and SDK installed for their headers and libraries.
+//!
+//! By default, `cc` looks for Microsoft's `cl.exe`. Installing Clang does not
+//! change that choice. To prefer `clang-cl.exe`, set this in PowerShell before
+//! starting the build or application that uses `cc`:
+//!
+//! ```powershell
+//! $env:CC_PREFER_CLANG_CL_OVER_MSVC = "1"
+//! ```
+//!
+//! In Command Prompt (including Visual Studio Developer Command Prompt), use:
+//!
+//! ```bat
+//! set "CC_PREFER_CLANG_CL_OVER_MSVC=1"
+//! ```
+//!
+//! Build scripts can instead call [`Build::prefer_clang_cl_over_msvc`]. An
+//! explicitly configured compiler, through [`Build::compiler`], `CC` or `CXX`,
+//! takes precedence over this preference.
+//!
+//! `cc` attempts to discover installed tools automatically. If discovery fails,
+//! open a [Visual Studio developer tools shell] for your target architecture
+//! and start the build or application there. This also sets up headers and
+//! libraries when explicitly selecting `cl.exe` through `CC` or `CXX`.
+//! An error about `cl.exe` refers to Microsoft's compiler; the LLVM driver is
+//! named `clang-cl.exe`.
+//!
+//! To check which compiler is selected and see its commands and exit codes,
+//! enable debug output and rerun the build or application from the same shell.
+//! In PowerShell, use:
+//!
+//! ```powershell
+//! $env:CC_ENABLE_DEBUG_OUTPUT = "1"
+//! ```
+//!
+//! In Command Prompt, use:
+//!
+//! ```bat
+//! set "CC_ENABLE_DEBUG_OUTPUT=1"
+//! ```
+//!
+//! For Cargo builds, use `cargo build -vv` to see build-script output. Applications
+//! that use `cc` directly can enable the same variable without running Cargo.
+//!
+//! [Build Tools for Visual Studio]: https://visualstudio.microsoft.com/downloads/
+//! [C++ installation instructions]: https://learn.microsoft.com/en-us/cpp/build/vscpp-step-0-installation
+//! [Clang installation instructions]: https://learn.microsoft.com/en-us/cpp/build/clang-support-msbuild
+//! [Visual Studio developer tools shell]: https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line
 //!
 //! # C++ support
 //!
