@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.14.0...cc-v1.15.0) - 2026-12-18
+
+### Added
+
+- explain missing target headers when cross-compiling with clang ([#2169](https://github.com/rust-lang/cc-rs/pull/2169))
+
+### Fixed
+
+- *(parallel)* don't fail the build when a child exit can't be waited for ([#2179](https://github.com/rust-lang/cc-rs/pull/2179))
+- *(ci)* do not build cc-bench in testing ([#2173](https://github.com/rust-lang/cc-rs/pull/2173))
+
+### Other
+
+- explain when environment flags override Build::flag ([#2171](https://github.com/rust-lang/cc-rs/pull/2171))
+
 ## [1.14.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.13.0...cc-v1.14.0) - 2026-12-11
 
 ### Added
