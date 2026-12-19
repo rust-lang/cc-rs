@@ -303,10 +303,14 @@
 //!    [C++ installation instructions]. Installing the installer alone does not
 //!    install the compiler or SDK.
 //! 3. For LLVM's MSVC-compatible driver, `clang-cl.exe`, select the optional
-//!    **C++ Clang compiler for Windows** component. Microsoft's
-//!    [Clang installation instructions] describe the available components.
+//!    **C++ Clang tools for Windows** component under the C++ workload, or
+//!    **C++ Clang Compiler for Windows** on the **Individual components** tab.
+//!    Microsoft's [Clang installation instructions] describe these options.
 //!    Alternatively, use a standalone LLVM installation with `clang-cl.exe` in
-//!    `PATH`. Keep the MSVC tools and SDK installed for their headers and libraries.
+//!    `PATH`. When selecting `clang-cl`, `cc` prefers the Clang component from
+//!    Visual Studio 2022 or later over the one on `PATH`. Set `CC` and `CXX` to
+//!    the path of another `clang-cl.exe` to select it explicitly. Keep the MSVC
+//!    tools and SDK installed for their headers and libraries.
 //!
 //! By default, `cc` looks for Microsoft's `cl.exe`. Installing Clang does not
 //! change that choice. To prefer `clang-cl.exe`, set this in PowerShell before
