@@ -625,10 +625,15 @@ impl Tool {
         self.env.iter().map(|(key, value)| (&**key, &**value))
     }
 
-    /// Returns the compiler command in format of CC environment variable.
-    /// Or empty string if CC env was not present
+    /// Returns the wrapper, compiler path, and wrapper arguments as a command
+    /// suitable for the `CC` environment variable of a configure script.
     ///
-    /// This is typically used by configure script
+    /// Returns an empty string when no compiler wrapper is configured, even if
+    /// `CC` was explicitly set. In that case, use [`Tool::path`] for the compiler
+    /// executable. For example, an unwrapped `CC="clang"` produces an empty
+    /// string, while `CC="ccache clang"` produces `"ccache clang"`.
+    ///
+    /// Compiler flags are available separately through [`Tool::cflags_env`].
     pub fn cc_env(&self) -> OsString {
         match self.cc_wrapper_path {
             Some(ref cc_wrapper_path) => {
