@@ -2723,6 +2723,39 @@ fn gnu_ar_deterministic_flag() {
     test.cmd(2).must_have("sD");
 }
 
+/// `ar` gets 4000 bytes of object paths per call on Windows hosts, and
+/// longer batches elsewhere, where command lines may be far longer and GNU ar
+/// writes the whole archive again for each call.
+#[test]
+fn gnu_ar_batch_length_follows_the_host() {
+    let test = Test::gnu();
+    // With `foo.o`, about 6100 bytes of paths: two batches at 4000 bytes,
+    // one outside Windows.
+    let objects: Vec<_> = (0..2)
+        .map(|i| test.td.path().join(format!("{i:0>3000}.o")))
+        .collect();
+    test.gcc()
+        .file("foo.c")
+        .object(&objects[0])
+        .object(&objects[1])
+        .compile("foo");
+
+    if cfg!(windows) {
+        test.cmd(1)
+            .must_have("cqD")
+            .must_have(&objects[0])
+            .must_not_have(&objects[1]);
+        test.cmd(2).must_have("cqD").must_have(&objects[1]);
+        test.cmd(3).must_have("sD");
+    } else {
+        test.cmd(1)
+            .must_have("cqD")
+            .must_have(&objects[0])
+            .must_have(&objects[1]);
+        test.cmd(2).must_have("sD");
+    }
+}
+
 #[test]
 fn gnu_ar_deterministic_flag_fallback() {
     let test = Test::gnu();

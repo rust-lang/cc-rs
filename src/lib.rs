@@ -4192,7 +4192,13 @@ impl Build {
             let mut objs = buffered.into_iter().chain(objs).peekable();
             let mut batch = Vec::new();
             while objs.peek().is_some() {
-                let mut remaining_len = if response_file { usize::MAX } else { 4000 };
+                let mut remaining_len = if response_file {
+                    usize::MAX
+                } else if msvc_lib || cfg!(windows) {
+                    4000
+                } else {
+                    UNIX_ARCHIVE_BATCH_LEN
+                };
                 while let Some(path) =
                     objs.next_if(|peek| batch.is_empty() || peek.as_os_str().len() <= remaining_len)
                 {
@@ -6456,6 +6462,16 @@ fn is_libtool(archiver: &Path) -> bool {
         name.to_string_lossy().contains_ignore_ascii_case("libtool")
     })
 }
+
+/// How many bytes of object paths one archiver call gets outside Windows,
+/// for `ar`-style archivers. Windows limits a command line to 32,767 UTF-16
+/// units, so batches there stay at 4000 bytes, but Linux takes at least
+/// 128 KiB of arguments and environment (usually 2 MiB), and macOS 1 MiB.
+/// Each batch is an `ar cq` call, and GNU ar writes the whole archive again
+/// for every call, so short batches made archiving many large objects
+/// roughly quadratic (1000 objects of 516 KiB: 22 calls and 11 s, against
+/// 1 s in one call).
+const UNIX_ARCHIVE_BATCH_LEN: usize = 64 * 1024;
 
 /// Only known Windows librarians use this format. In particular, an MSVC
 /// target can also use llvm-ar or a custom wrapper with different syntax.
