@@ -275,9 +275,9 @@ fn linker_plugin_lto_does_not_enable_clang_lto_with_nvcc() {
         let compile = test.cmd_for_source("foo.cu");
         compile
             .must_run(if cuda { "nvcc" } else { "clang++" })
-            // Only a Clang gets `--target`, so the host compiler's family is
+            // Only a Clang gets `-target`, so the host compiler's family is
             // Clang in both builds.
-            .must_have("--target=x86_64-unknown-linux-gnu")
+            .must_have_in_order("-target", "x86_64-unknown-linux-gnu")
             .must_have("-fno-omit-frame-pointer");
         if cuda {
             compile
@@ -323,8 +323,9 @@ fn linker_plugin_lto_does_not_prefer_clang_for_nvcc() {
             for cmd in [&compile, &check] {
                 cmd.must_run("nvcc")
                     // The flags are those of `c++`, not Clang's: only a Clang
-                    // gets `--target`. Without `-ccbin` they go to nvcc's own
+                    // gets `-target`. Without `-ccbin` they go to nvcc's own
                     // default host compiler.
+                    .must_not_have("-target")
                     .must_not_have("--target=x86_64-unknown-linux-gnu");
                 if ccbin {
                     cmd.must_have("-ccbin=c++");

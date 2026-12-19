@@ -3469,7 +3469,7 @@ impl Build {
                             );
                         }
                     }
-                    // Pass `--target` with the LLVM target to configure Clang for cross-compiling.
+                    // Pass `-target` with the LLVM target to configure Clang for cross-compiling.
                     //
                     // This is **required** for cross-compilation, as it's the only flag that
                     // consistently forces Clang to change the "toolchain" that is responsible for
@@ -3495,7 +3495,8 @@ impl Build {
 
                     let clang_target =
                         target.llvm_target(self.get_raw_target()?, version.as_deref());
-                    cmd.push_cc_arg(format!("--target={clang_target}").into());
+                    // Use the separate spelling for compatibility with Clang 3.1-3.3.
+                    cmd.push_cc_args(&["-target", &clang_target]);
                 }
             }
             ToolFamily::Msvc { clang_cl } => {
@@ -3505,13 +3506,10 @@ impl Build {
                 cmd.push_cc_str("-Brepro");
 
                 if clang_cl {
-                    cmd.push_cc_arg(
-                        format!(
-                            "--target={}",
-                            target.llvm_target(self.get_raw_target()?, None)
-                        )
-                        .into(),
-                    );
+                    cmd.push_cc_args(&[
+                        "-target",
+                        &target.llvm_target(self.get_raw_target()?, None),
+                    ]);
 
                     if target.arch == "x86" {
                         // See
@@ -4473,8 +4471,8 @@ impl Build {
         //
         // On visionOS and Mac Catalyst, there is no -m*-version-min= flag:
         // https://github.com/llvm/llvm-project/issues/88271
-        // And the workaround to use `-mtargetos=` cannot be used with the `--target` flag that we
-        // otherwise specify. So we avoid emitting that, and put the version in `--target` instead.
+        // And the workaround to use `-mtargetos=` cannot be used with the `-target` flag that we
+        // otherwise specify. So we avoid emitting that, and put the version in `-target` instead.
         if cmd.is_like_gnu() || !(target.os == "visionos" || target.env == "macabi") {
             let min_version = self.apple_deployment_target(&target);
             cmd.args
@@ -4761,7 +4759,7 @@ impl Build {
         // As the shell script calls the main clang binary, the command line limit length
         // on Windows is restricted to around 8k characters instead of around 32k characters.
         // To remove this limit, we call the main clang binary directly and construct the
-        // `--target=` ourselves.
+        // `-target` argument ourselves.
         if cfg!(windows) && android_clang_compiler_uses_target_arg_internally(&tool.path) {
             if let Some(path) = tool.path.file_name() {
                 let file_name = path.to_string_lossy().to_ascii_lowercase();
@@ -4776,7 +4774,7 @@ impl Build {
                 tool.has_internal_target_arg = true;
                 tool.path.set_file_name(clang.trim_start_matches('-'));
                 tool.path.set_extension("exe");
-                tool.args.push(format!("--target={target}").into());
+                tool.push_args(&["-target", target]);
 
                 // Additionally, shell scripts for target i686-linux-android versions 16 to 24
                 // pass the `mstackrealign` option so we do that here as well.
