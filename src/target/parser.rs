@@ -375,6 +375,7 @@ impl<'a> TargetInfo<'a> {
             "vxworks" => env = "gnu",
             "redox" => env = "relibc",
             "aix" => abi = "vec-default",
+            "webp2" => env = "p2",
             _ => {}
         }
 
@@ -407,6 +408,7 @@ impl<'a> TargetInfo<'a> {
             "3ds" | "switch" => "horizon",
             // FIXME(madsmtm): macOS targets are badly named.
             "darwin" => "macos",
+            "webp2" => "web",
 
             // WASI targets contain the preview version in them too. Should've
             // been `wasi-p1`/`wasi-p2`, but that's probably too late now.
