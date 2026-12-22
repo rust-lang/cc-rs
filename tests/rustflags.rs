@@ -125,6 +125,38 @@ fn inherits_target_features() {
 }
 
 #[test]
+fn inherits_target_features_msvc() {
+    // `cl.exe` only has levels, so it gets the highest one that the features allow.
+    let mut test = cargo_target(Test::msvc());
+    test.env.set(
+        "CARGO_ENCODED_RUSTFLAGS",
+        "-Ctarget-feature=+ssse3,+avx\u{1f}-Ctarget-feature=+avx2,-sse4a",
+    );
+    test.gcc().file("foo.c").compile("foo");
+    test.cmd(0)
+        .must_have("/arch:AVX2")
+        .must_not_have("/arch:AVX")
+        .must_not_have("-mavx2");
+}
+
+#[test]
+fn inherits_target_features_clang_cl() {
+    // `clang-cl` takes the same flags as Clang.
+    let mut test = cargo_target(Test::msvc());
+    test.shim("clang-cl");
+    test.env
+        .set("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+avx2,-sse4a");
+    test.gcc()
+        .compiler(test.td.path().join("clang-cl"))
+        .file("foo.c")
+        .compile("foo");
+    test.cmd(0)
+        .must_run("clang-cl")
+        .must_have_in_order("-mavx2", "-mno-sse4a")
+        .must_not_have("/arch:AVX2");
+}
+
+#[test]
 fn target_cpu_keeps_compiler_default() {
     // The CPU is not passed on, but it tells cc-rs that rustc is not on the target's
     // default, so the `-march=x86-64` pin for x86_64 Linux no longer applies.

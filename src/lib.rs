@@ -3594,20 +3594,6 @@ impl Build {
                 } else if target.full_arch == "arm64ec" {
                     cmd.push_cc_str("-arm64EC");
                 }
-
-                if matches!(target.arch, "x86" | "x86_64") {
-                    let features = self
-                        .get_cargo_env("CARGO_CFG_TARGET_FEATURE")
-                        .unwrap_or_default()
-                        .to_string_lossy();
-
-                    if features.contains("avx2") {
-                        cmd.push_cc_str("-arch:AVX2");
-                    } else if features.contains("avx") {
-                        cmd.push_cc_str("-arch:AVX");
-                    }
-                }
-
                 // There is a check in corecrt.h that will generate a
                 // compilation error if
                 // _ARM_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE is
