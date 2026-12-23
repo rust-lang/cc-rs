@@ -4343,6 +4343,7 @@ fn riscv_bare_metal_gnu_prefixes() {
     test.env.remove("RUSTC_LINKER");
     test.shim("riscv32-unknown-elf-gcc")
         .shim("riscv64-unknown-elf-gcc");
+    test.env.set("PATH", test.td.path());
 
     for (target, compiler) in [
         ("riscv32ima-unknown-none-elf", "riscv32-unknown-elf-gcc"),
