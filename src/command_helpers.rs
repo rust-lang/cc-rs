@@ -393,9 +393,44 @@ fn missing_target_header(line: &[u8]) -> bool {
 fn write_warning(line: &[u8]) {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
-    let _ = stdout.write_all(b"cargo:warning=");
-    let _ = stdout.write_all(line);
-    let _ = stdout.write_all(b"\n");
+    #[cfg(windows)]
+    let unicode_output = std::str::from_utf8(line).is_err() && stdout_is_console(&stdout);
+    #[cfg(not(windows))]
+    let unicode_output = false;
+    let _ = write_warning_to(&mut stdout, line, unicode_output);
+}
+
+fn write_warning_to(writer: &mut impl Write, line: &[u8], unicode_output: bool) -> io::Result<()> {
+    // Rust's Windows console stream rejects invalid UTF-8. Convert before
+    // writing: retrying after an error can lose text already in its buffer.
+    // Files and pipes must still receive the compiler's original bytes.
+    let text;
+    let line = if unicode_output {
+        text = String::from_utf8_lossy(line);
+        text.as_bytes()
+    } else {
+        line
+    };
+    writer.write_all(b"cargo:warning=")?;
+    writer.write_all(line)?;
+    writer.write_all(b"\n")
+}
+
+#[cfg(windows)]
+fn stdout_is_console(stdout: &io::StdoutLock<'_>) -> bool {
+    use std::os::windows::io::AsRawHandle;
+
+    // IsTerminal requires Rust 1.70; cc's MSRV is 1.65. Only native console
+    // handles need Unicode here, not terminal emulators backed by pipes.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleMode(handle: *mut core::ffi::c_void, mode: *mut u32) -> i32;
+    }
+
+    let mut mode = 0;
+    // SAFETY: stdout owns the borrowed handle and mode points to writable u32.
+    // Invalid or redirected handles simply cause GetConsoleMode to fail.
+    unsafe { GetConsoleMode(stdout.as_raw_handle(), &mut mode) != 0 }
 }
 
 fn wait_on_child(
@@ -808,6 +843,44 @@ impl CommandExt for Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warning_keeps_diagnostic_suffix_on_utf8_only_console() {
+        #[derive(Default)]
+        struct Console(Vec<u8>);
+        impl Write for Console {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                std::str::from_utf8(bytes)
+                    .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for line in [
+            &b"error: \xe9 SUFFIX\r"[..],
+            &b"\xe9 error: SUFFIX"[..],
+            "error: café SUFFIX".as_bytes(),
+        ] {
+            let mut console = Console::default();
+            write_warning_to(&mut console, line, true).unwrap();
+            assert_eq!(
+                String::from_utf8(console.0).unwrap(),
+                format!("cargo:warning={}\n", String::from_utf8_lossy(line))
+            );
+        }
+    }
+
+    #[test]
+    fn warning_preserves_redirected_compiler_bytes() {
+        let mut output = Vec::new();
+        write_warning_to(&mut output, b"error: \xe9 SUFFIX\r", false).unwrap();
+        assert_eq!(output, b"cargo:warning=error: \xe9 SUFFIX\r\n");
+    }
 
     #[test]
     fn stderr_warnings_skips_ignored_line() {
