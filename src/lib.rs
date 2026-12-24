@@ -2154,6 +2154,8 @@ struct FlagSupportProbeFiles<'a> {
     )>,
 }
 
+const FLAG_PLACEHOLDER: &str = "cc-rs-flag-placeholder";
+
 /// How an Arm target's architecture starts, the architecture flags GCC gets
 /// for it, and the lowest common denominator FPU of its `eabihf` variant.
 type ArmArch = (&'static str, &'static [&'static str], Option<&'static str>);
@@ -2222,11 +2224,11 @@ impl Build {
     /// probes stay cheap. Callers such as rustc bootstrap do not, and
     /// treating a missing dir as "unsupported" silently drops flags.
     /// Fall back to unique tempfiles instead of a shared name in `/tmp`.
-    fn flag_support_probe_files(&self) -> Result<FlagSupportProbeFiles<'_>, Error> {
+    fn flag_support_probe_files(&self, obj_name: &str) -> Result<FlagSupportProbeFiles<'_>, Error> {
         match self.get_out_dir() {
             Ok(dir) => {
                 let src = self.ensure_check_file()?;
-                let obj = dir.join("flag_check");
+                let obj = dir.join(obj_name);
                 Ok(FlagSupportProbeFiles {
                     dir: Cow::Borrowed(dir),
                     src,
@@ -2302,14 +2304,7 @@ impl Build {
         let key = &*key.get_or_insert_with(|| self.flag_support_cache_key(tool));
         assert_eq!(&*key.compiler, tool.path());
 
-        if let Some(is_supported) = self
-            .build_cache
-            .known_flag_support_status_cache
-            .unpoisoned_read()
-            .get(key)
-            .and_then(|answers| answers.get(flag))
-            .copied()
-        {
+        if let Some(is_supported) = self.cached_flag_support(key, flag) {
             return Ok(is_supported);
         }
 
@@ -2319,56 +2314,176 @@ impl Build {
             return Ok(false);
         }
 
-        let probe = self.flag_support_probe_files()?;
+        let probe = self.flag_support_probe_files("flag_check")?;
+        let compiler = self.flag_probe_compiler(tool, key, &probe.dir)?;
+        let mut cmd =
+            self.create_flag_supported_detection_command(flag, compiler, tool, target, &probe);
 
-        let mut compiler = {
-            let mut cfg = Build::new();
-            if tool.cuda {
-                // cc found nvcc and gave it the family and `-ccbin` of the host
-                // compiler it found, so the probe finds both the same way. A
-                // flag that passes the check goes to nvcc after `-Xcompiler`
-                // (`push_cc_arg`), so it is checked that way.
-                cfg.flag("-Xcompiler");
-            } else {
-                cfg.compiler(tool.path());
+        self.cargo_output
+            .print_debug(&format_args!("running: {}", CommandLine(&cmd)));
+        let output = cmd.output()?;
+        drop(probe);
+        let is_supported = output.status.success() && output.stderr.is_empty();
+        self.cache_flag_support(key, flag, is_supported);
+
+        Ok(is_supported)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn is_flags_supported_inner(
+        &self,
+        flags: &[BuildFlag],
+        tool: &Tool,
+        target: &TargetInfo<'_>,
+        key: &mut Option<CompilerFlag>,
+    ) -> Result<(), Error> {
+        let mut unknown: Vec<&OsStr> = Vec::new();
+        for flag in flags {
+            let BuildFlag::IfSupported(flag) = flag else {
+                continue;
+            };
+            let flag: &OsStr = flag;
+            let key = &*key.get_or_insert_with(|| self.flag_support_cache_key(tool));
+            if self.cached_flag_support(key, flag).is_none()
+                && !(tool.is_like_msvc() && is_msvc_link_flag(flag))
+                && !unknown.contains(&flag)
+            {
+                unknown.push(flag);
             }
-            cfg.flag(flag)
-                .cargo_metadata(self.cargo_output.metadata)
-                .cargo_warnings(self.cargo_output.warnings)
-                .opt_level(0)
-                .debug(false)
-                .cpp(self.cpp)
-                .cuda(self.cuda)
-                .ccbin(self.ccbin)
-                .prefer_clang_cl_over_msvc(self.prefer_clang_cl_over_msvc)
-                .build_for_host(self.build_for_host)
-                .out_dir(&*probe.dir)
-                .inherit_rustflags(false)
-                .inherit_trim_paths(false)
-                .emit_rerun_if_env_changed(self.emit_rerun_if_env_changed);
-            // The probe has to see the environment the compiler is invoked in,
-            // or it answers a question about a different compiler than the one
-            // being built with: a bare compiler name resolves through this
-            // `PATH`, not the ambient one. Taking it from `key` makes the probe
-            // read `CFLAGS` and the like from the same snapshot and run in
-            // exactly the environment of the key. Also share the caches, so
-            // that a compiler family already worked out is not worked out
-            // again.
-            cfg.env = BuildEnv::with_inherited(key.inherited.clone(), key.explicit.to_vec());
-            cfg.build_cache = Arc::clone(&self.build_cache);
-            // The probe's own warnings go where this build's warnings go,
-            // including its logger.
-            cfg.cargo_output
-                .logger
-                .clone_from(&self.cargo_output.logger);
-            if let Some(target) = &self.target {
-                cfg.target(target);
-            }
-            if let Some(host) = &self.host {
-                cfg.host(host);
-            }
-            cfg.try_get_compiler()?
+        }
+        let Some(key) = key.as_ref() else {
+            return Ok(());
         };
+        if unknown.len() < 2 {
+            return Ok(());
+        }
+
+        let out_dir = match self.get_out_dir() {
+            Ok(dir) => Cow::Borrowed(dir),
+            Err(_) => Cow::Owned(env::temp_dir()),
+        };
+        let compiler = self.flag_probe_compiler(tool, key, &out_dir)?;
+
+        let mut probes = unknown.iter().enumerate().map(|(i, &flag)| {
+            let probe = self.flag_support_probe_files(&format!("flag_check{i}"))?;
+            let mut cmd = self.create_flag_supported_detection_command(
+                flag,
+                compiler.clone(),
+                tool,
+                target,
+                &probe,
+            );
+            cmd.stdin(Stdio::null());
+            Ok((cmd, (flag, probe)))
+        });
+
+        parallel::run_jobs_in_parallel(
+            &self.cargo_output.for_parallel_probe(),
+            &mut probes,
+            &mut |_, (flag, probe), status, stderr| {
+                drop(probe);
+                if let Some(has_stderr) = stderr.captured_output() {
+                    self.cache_flag_support(key, flag, status.success() && !has_stderr);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn cached_flag_support(&self, key: &CompilerFlag, flag: &OsStr) -> Option<bool> {
+        self.build_cache
+            .known_flag_support_status_cache
+            .unpoisoned_read()
+            .get(key)
+            .and_then(|answers| answers.get(flag))
+            .copied()
+    }
+
+    fn cache_flag_support(&self, key: &CompilerFlag, flag: &OsStr, is_supported: bool) {
+        let mut cache = self
+            .build_cache
+            .known_flag_support_status_cache
+            .unpoisoned_write();
+        // Only clone the key the first time it is seen.
+        match cache.get_mut(key) {
+            Some(answers) => {
+                answers.insert(flag.into(), is_supported);
+            }
+            None => {
+                let mut answers = VecMap::default();
+                answers.insert(flag.into(), is_supported);
+                cache.insert(key.clone(), answers);
+            }
+        }
+    }
+
+    fn flag_probe_compiler(
+        &self,
+        tool: &Tool,
+        key: &CompilerFlag,
+        out_dir: &Path,
+    ) -> Result<Tool, Error> {
+        let mut cfg = Build::new();
+        if tool.cuda {
+            // cc found nvcc and gave it the family and `-ccbin` of the host
+            // compiler it found, so the probe finds both the same way. A
+            // flag that passes the check goes to nvcc after `-Xcompiler`
+            // (`push_cc_arg`), so it is checked that way.
+            cfg.flag("-Xcompiler");
+        } else {
+            cfg.compiler(tool.path());
+        }
+        cfg.flag(FLAG_PLACEHOLDER)
+            .cargo_metadata(self.cargo_output.metadata)
+            .cargo_warnings(self.cargo_output.warnings)
+            .opt_level(0)
+            .debug(false)
+            .cpp(self.cpp)
+            .cuda(self.cuda)
+            .ccbin(self.ccbin)
+            .prefer_clang_cl_over_msvc(self.prefer_clang_cl_over_msvc)
+            .build_for_host(self.build_for_host)
+            .out_dir(out_dir)
+            .inherit_rustflags(false)
+            .inherit_trim_paths(false)
+            .emit_rerun_if_env_changed(self.emit_rerun_if_env_changed);
+        // The probe has to see the environment the compiler is invoked in,
+        // or it answers a question about a different compiler than the one
+        // being built with: a bare compiler name resolves through this
+        // `PATH`, not the ambient one. Taking it from `key` makes the probe
+        // read `CFLAGS` and the like from the same snapshot and run in
+        // exactly the environment of the key. Also share the caches, so
+        // that a compiler family already worked out is not worked out
+        // again.
+        cfg.env = BuildEnv::with_inherited(key.inherited.clone(), key.explicit.to_vec());
+        cfg.build_cache = Arc::clone(&self.build_cache);
+        // The probe's own warnings go where this build's warnings go,
+        // including its logger.
+        cfg.cargo_output
+            .logger
+            .clone_from(&self.cargo_output.logger);
+        if let Some(target) = &self.target {
+            cfg.target(target);
+        }
+        if let Some(host) = &self.host {
+            cfg.host(host);
+        }
+        cfg.try_get_compiler()
+    }
+
+    fn create_flag_supported_detection_command(
+        &self,
+        flag: &OsStr,
+        mut compiler: Tool,
+        tool: &Tool,
+        target: &TargetInfo<'_>,
+        probe: &FlagSupportProbeFiles<'_>,
+    ) -> Command {
+        for arg in &mut compiler.args {
+            if arg == FLAG_PLACEHOLDER {
+                *arg = flag.into();
+            }
+        }
         debug_assert_eq!(
             (compiler.path(), compiler.cuda),
             (tool.path(), tool.cuda),
@@ -2429,29 +2544,8 @@ impl Build {
         }
 
         cmd.current_dir(&*probe.dir);
-        self.cargo_output
-            .print_debug(&format_args!("running: {}", CommandLine(&cmd)));
-        let output = cmd.output()?;
-        drop(probe);
-        let is_supported = output.status.success() && output.stderr.is_empty();
 
-        let mut cache = self
-            .build_cache
-            .known_flag_support_status_cache
-            .unpoisoned_write();
-        // Only clone the key the first time it is seen.
-        match cache.get_mut(key) {
-            Some(answers) => {
-                answers.insert(flag.into(), is_supported);
-            }
-            None => {
-                let mut answers = VecMap::default();
-                answers.insert(flag.into(), is_supported);
-                cache.insert(key.clone(), answers);
-            }
-        }
-
-        Ok(is_supported)
+        cmd
     }
 
     /// Run the compiler, generating the file `output`
@@ -3204,6 +3298,12 @@ impl Build {
         // The entries after `/link` are dropped without being probed.
         let (flags, linker_flags) = split_off_msvc_linker_flags(cmd.family, &self.flags);
         let mut ignored_flags: Vec<&OsStr> = linker_flags.iter().map(AsRef::as_ref).collect();
+        #[cfg(feature = "parallel")]
+        if let Err(e) = self.is_flags_supported_inner(flags, &cmd, &target, &mut flag_support_key) {
+            self.cargo_output.print_debug(&format_args!(
+                "failed to check flags in parallel, checking them one by one: {e}"
+            ));
+        }
         for flag in flags {
             match flag {
                 BuildFlag::Always(flag) => cmd.args.push((**flag).into()),
