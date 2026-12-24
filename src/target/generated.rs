@@ -295,6 +295,7 @@ pub(crate) const LLVM_TARGETS: &[(&str, &str)] = &[
     ("wasm32-wasip1-threads", "wasm32-wasip1-threads"),
     ("wasm32-wasip2", "wasm32-wasip2"),
     ("wasm32-wasip3", "wasm32-wasip3"),
+    ("wasm32-webp2", "wasm32-webp2"),
     ("wasm32v1-none", "wasm32-unknown-unknown"),
     ("wasm64-unknown-emscripten", "wasm64-unknown-emscripten"),
     ("wasm64-unknown-unknown", "wasm64-unknown-unknown"),
