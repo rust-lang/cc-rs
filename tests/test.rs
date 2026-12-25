@@ -4336,6 +4336,29 @@ fn env_snapshot_reaches_flag_support_probe() {
         .must_not_have("-Dset_after_first_read");
 }
 
+#[test]
+fn riscv_bare_metal_gnu_prefixes() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.remove("RUSTC_LINKER");
+    test.shim("riscv32-unknown-elf-gcc")
+        .shim("riscv64-unknown-elf-gcc");
+    test.env.set("PATH", test.td.path());
+
+    for (target, compiler) in [
+        ("riscv32ima-unknown-none-elf", "riscv32-unknown-elf-gcc"),
+        ("riscv64im-unknown-none-elf", "riscv64-unknown-elf-gcc"),
+    ] {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        assert_eq!(
+            build.try_get_compiler().unwrap().path(),
+            std::path::Path::new(compiler),
+            "{target}"
+        );
+    }
+}
+
 /// An empty `CROSS_COMPILE` is no prefix: the `RUSTC_LINKER` fallback still
 /// applies, and the compiler isn't `-gcc`.
 #[test]
