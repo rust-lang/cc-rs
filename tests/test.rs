@@ -1691,7 +1691,7 @@ fn clang_apple_mac_catalyst() {
     execution.must_not_have(&lib_dir);
     // The shim cannot preprocess, but it records the command.
     build.try_expand().unwrap_err();
-    test.cmd(1).must_not_have(&lib_dir);
+    test.cmd(3).must_have("-E").must_not_have(&lib_dir);
     let compiler = build.get_compiler();
     assert!(compiler.args().iter().any(|arg| *arg == *lib_dir));
 }
