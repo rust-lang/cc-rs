@@ -743,6 +743,35 @@ fn gnu_flag_if_supported() {
         .must_not_have("-Wflag-does-not-exist");
 }
 
+#[test]
+fn several_flags_if_supported_are_each_probed_once_and_keep_their_order() {
+    let mut test = Test::gnu();
+    test.collect_flag_supported_probes();
+    test.gcc()
+        .flag_if_supported("-Wfirst")
+        .flag_if_supported("-Wsecond")
+        .flag_if_supported("-Wfirst")
+        .flag_if_supported("-Wthird")
+        .file("foo.c")
+        .compile("foo");
+
+    let mut probed: Vec<String> = (0..3)
+        .flat_map(|i| test.get_flag_supported_probes(i).args)
+        .filter(|arg| ["-Wfirst", "-Wsecond", "-Wthird"].contains(&arg.as_str()))
+        .collect();
+    probed.sort();
+    assert_eq!(probed, ["-Wfirst", "-Wsecond", "-Wthird"]);
+
+    let compile = test.cmd(0);
+    let passed: Vec<&str> = compile
+        .args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| ["-Wfirst", "-Wsecond", "-Wthird"].contains(arg))
+        .collect();
+    assert_eq!(passed, ["-Wfirst", "-Wsecond", "-Wfirst", "-Wthird"]);
+}
+
 /// `flag` and `flag_if_supported` reach the command line in the order they
 /// were called in.
 /// <https://github.com/rust-lang/cc-rs/issues/855>
