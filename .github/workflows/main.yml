@@ -35,6 +35,7 @@ jobs:
             beta,
             nightly,
             linux32,
+            cross-android-aarch64,
             aarch64-macos,
             x86_64-macos,
             aarch64-ios,
@@ -50,6 +51,11 @@ jobs:
           ]
         cargo_flags: ['', '--release', '--features parallel,compile-commands']
         include:
+          - build: cross-android-aarch64
+            os: ubuntu-latest
+            rust: stable
+            target: aarch64-linux-android
+            no_run: true
           - build: stable
             os: ubuntu-latest
             rust: stable
@@ -176,6 +182,19 @@ jobs:
           cache: false
           target: ${{ matrix.target }}
           toolchain: ${{ matrix.rust }}
+      - name: Configure Android cross-compilation
+        if: matrix.build == 'cross-android-aarch64'
+        shell: bash
+        run: |
+          toolchain="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for tool in aarch64-linux-android21-clang aarch64-linux-android21-clang++ llvm-ar; do
+            test -x "$toolchain/$tool"
+          done
+          "$toolchain/aarch64-linux-android21-clang" --version
+          echo "CC_aarch64_linux_android=$toolchain/aarch64-linux-android21-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$toolchain/aarch64-linux-android21-clang++" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$toolchain/llvm-ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$toolchain/aarch64-linux-android21-clang" >> "$GITHUB_ENV"
       - name: Install g++-multilib
         run: |
           set -e
