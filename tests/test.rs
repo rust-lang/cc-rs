@@ -1942,6 +1942,68 @@ fn compile_intermediates() {
     assert!(intermediates[2].display().to_string().contains("x86_64"));
 }
 
+/// Clang doesn't know the extensions and the ABI of a RISC-V target without an
+/// OS in its triple, so cc passes the ones rustc uses.
+#[test]
+fn clang_riscv_bare_metal_march_and_mabi() {
+    for (target, march, mabi) in [
+        ("riscv32e-unknown-none-elf", "rv32e", "ilp32e"),
+        ("riscv32emc-unknown-none-elf", "rv32emc", "ilp32e"),
+        ("riscv32i-unknown-none-elf", "rv32i", "ilp32"),
+        ("riscv32im-risc0-zkvm-elf", "rv32im", "ilp32"),
+        ("riscv32imac-esp-espidf", "rv32imac", "ilp32"),
+        ("riscv32imac-unknown-xous-elf", "rv32imac", "ilp32"),
+        ("riscv32imafc-unknown-none-elf", "rv32imafc", "ilp32f"),
+        ("riscv32imfc-unknown-none-elf", "rv32imfc", "ilp32f"),
+        ("riscv64im-unknown-none-elf", "rv64im", "lp64"),
+        ("riscv64imac-unknown-none-elf", "rv64imac", "lp64"),
+        ("riscv64gc-unknown-none-elf", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-nuttx-elf", "rv64gc", "lp64d"),
+        // Not a target of rustc, so cc makes up the triple.
+        ("riscv32imc_zba-vendor-none-elf", "rv32imc_zba", "ilp32"),
+    ] {
+        let test = Test::clang();
+        test.gcc()
+            .target(target)
+            .host("x86_64-unknown-linux-gnu")
+            .compiler(test.td.path().join("clang"))
+            .archiver(test.td.path().join("ar"))
+            // Comes later, so it takes precedence.
+            .flag("-march=custom")
+            .file("foo.c")
+            .compile("foo");
+        let march = format!("-march={march}");
+        test.cmd(0)
+            .must_have(format!("-mabi={mabi}"))
+            .must_have_in_order(&march, "-march=custom");
+    }
+
+    // Clang takes the defaults of the OS.
+    for target in [
+        "riscv32gc-unknown-linux-gnu",
+        "riscv64gc-unknown-linux-gnu",
+        "riscv64gc-unknown-freebsd",
+        "riscv64gc-unknown-hermit",
+        "riscv64-linux-android",
+    ] {
+        let test = Test::clang();
+        let compiler = test
+            .gcc()
+            .target(target)
+            .host("x86_64-unknown-linux-gnu")
+            .compiler(test.td.path().join("clang"))
+            .get_compiler();
+        assert!(
+            !compiler.args().iter().any(|arg| {
+                let arg = arg.to_str().unwrap();
+                arg.starts_with("-march=") || arg.starts_with("-mabi=")
+            }),
+            "{target}: {:?}",
+            compiler.args()
+        );
+    }
+}
+
 #[test]
 fn clang_android() {
     let target = "arm-linux-androideabi";
