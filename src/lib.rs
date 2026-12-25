@@ -2806,7 +2806,7 @@ impl Build {
         }
         // Every object is compiled with the same compiler and flags, so work
         // them out once.
-        let compiler = self.try_get_compiler()?;
+        let compiler = self.try_get_compiler_for_compiling()?;
         // Only actual Clang compilations get this context. Detection commands
         // and archivers retain the original output configuration.
         let mut cargo_output = self.cargo_output.clone();
@@ -2838,6 +2838,22 @@ impl Build {
         }
 
         Ok(())
+    }
+
+    /// The compiler for commands that don't link.
+    ///
+    /// On Mac Catalyst it leaves out the library search path, which is for
+    /// callers that link with [`Self::get_compiler()`]. Clang warns that it is
+    /// unused, and with `-Werror` that fails the build.
+    fn try_get_compiler_for_compiling(&self) -> Result<Tool, Error> {
+        let mut compiler = self.try_get_compiler()?;
+        if self.get_target()?.env == "macabi" {
+            compiler.args.retain(|arg| {
+                !(arg.to_string_lossy().starts_with("-L")
+                    && Path::new(arg).ends_with("System/iOSSupport/usr/lib"))
+            });
+        }
+        Ok(compiler)
     }
 
     /// The folder compile commands run in, for the logger's
@@ -2986,7 +3002,7 @@ impl Build {
     /// This will return a result instead of panicking; see [`Self::expand()`] for
     /// the complete description.
     pub fn try_expand(&self) -> Result<Vec<u8>, Error> {
-        let compiler = self.try_get_compiler()?;
+        let compiler = self.try_get_compiler_for_compiling()?;
         let mut cmd = compiler.to_command();
         cmd.arg("-E");
 

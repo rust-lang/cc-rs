@@ -1662,7 +1662,8 @@ fn clang_apple_mac_catalyst() {
     let sdkroot = core::str::from_utf8(&output.stdout).unwrap().trim();
 
     let test = Test::clang();
-    test.gcc()
+    let mut build = test.gcc();
+    build
         .target("aarch64-apple-ios-macabi")
         .env("IPHONEOS_DEPLOYMENT_TARGET", "15.0")
         .file("foo.c")
@@ -1681,10 +1682,18 @@ fn clang_apple_mac_catalyst() {
         "-iframework",
         &format!("{sdkroot}/System/iOSSupport/System/Library/Frameworks"),
     );
-    execution.must_have(format!("-L{sdkroot}/System/iOSSupport/usr/lib"));
     execution.must_have(format!(
         "-F{sdkroot}/System/iOSSupport/System/Library/Frameworks"
     ));
+
+    // Only for linking. Clang warns about it when it compiles.
+    let lib_dir = format!("-L{sdkroot}/System/iOSSupport/usr/lib");
+    execution.must_not_have(&lib_dir);
+    // The shim cannot preprocess, but it records the command.
+    build.try_expand().unwrap_err();
+    test.cmd(1).must_not_have(&lib_dir);
+    let compiler = build.get_compiler();
+    assert!(compiler.args().iter().any(|arg| *arg == *lib_dir));
 }
 
 #[cfg(target_os = "macos")]
