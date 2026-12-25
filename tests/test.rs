@@ -1644,7 +1644,8 @@ fn clang_apple_tvos() {
         .file("foo.c")
         .compile("foo");
 
-    test.cmd(0).must_have("--target=arm64-apple-tvos");
+    test.cmd(0)
+        .must_have_in_order("-target", "arm64-apple-tvos");
     test.cmd(0).must_have("-mappletvos-version-min=9.0");
 }
 
@@ -1669,7 +1670,7 @@ fn clang_apple_mac_catalyst() {
         .compile("foo");
     let execution = test.cmd(0);
 
-    execution.must_have("--target=arm64-apple-ios15.0-macabi");
+    execution.must_have_in_order("-target", "arm64-apple-ios15.0-macabi");
     // --target and -mtargetos= don't mix
     execution.must_not_have("-mtargetos=");
     execution.must_have_in_order("-isysroot", sdkroot);
@@ -1701,7 +1702,7 @@ fn clang_apple_tvsimulator() {
         .compile("foo");
 
     test.cmd(0)
-        .must_have("--target=x86_64-apple-tvos-simulator");
+        .must_have_in_order("-target", "x86_64-apple-tvos-simulator");
     test.cmd(0).must_have("-mappletvsimulator-version-min=9.0");
 }
 
@@ -1727,7 +1728,8 @@ fn clang_apple_visionos() {
 
     dbg!(test.cmd(0).args);
 
-    test.cmd(0).must_have("--target=arm64-apple-xros1.0");
+    test.cmd(0)
+        .must_have_in_order("-target", "arm64-apple-xros1.0");
     // --target and -mtargetos= don't mix.
     test.cmd(0).must_not_have("-mtargetos=");
 
@@ -1782,6 +1784,76 @@ fn compile_intermediates() {
 }
 
 #[test]
+fn clang_target_is_separate_and_env_override_is_last() {
+    for cpp in [false, true] {
+        let mut test = Test::clang();
+        test.env.set(
+            if cpp { "CXXFLAGS" } else { "CFLAGS" },
+            "--target=armv7-unknown-linux-gnueabihf",
+        );
+        let compiler = test
+            .gcc()
+            .compiler(test.td.path().join(if cpp { "clang++" } else { "clang" }))
+            .cpp(cpp)
+            .target("aarch64-unknown-linux-gnu")
+            .host("x86_64-unknown-linux-gnu")
+            .get_compiler();
+        let args = compiler.args();
+        let target = args.iter().position(|arg| arg == "-target").unwrap();
+        assert_eq!(args[target + 1], "aarch64-unknown-linux-gnu");
+        assert_eq!(args.iter().filter(|arg| *arg == "-target").count(), 1);
+        assert!(!args
+            .iter()
+            .any(|arg| arg == "--target=aarch64-unknown-linux-gnu"));
+        let override_pos = args
+            .iter()
+            .position(|arg| arg == "--target=armv7-unknown-linux-gnueabihf")
+            .unwrap();
+        assert!(override_pos > target + 1);
+    }
+}
+
+#[test]
+fn clang_cl_target_is_separate() {
+    let test = Test::msvc();
+    test.shim("clang-cl");
+    let compiler = test
+        .gcc()
+        .compiler(test.td.path().join("clang-cl"))
+        .target("i686-pc-windows-msvc")
+        .get_compiler();
+    let args = compiler.args();
+    assert!(args
+        .windows(2)
+        .any(|pair| pair == ["-target", "i686-pc-windows-msvc"]));
+    assert!(!args
+        .iter()
+        .any(|arg| arg == "--target=i686-pc-windows-msvc"));
+}
+
+#[test]
+fn cuda_clang_target_forwards_both_arguments() {
+    let mut test = Test::clang();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", test.td.path().join("clang++"));
+    let compiler = test
+        .gcc()
+        .target("aarch64-unknown-linux-gnu")
+        .host("x86_64-unknown-linux-gnu")
+        .cuda(true)
+        .get_compiler();
+    let args = compiler.args();
+    assert!(args.windows(4).any(|args| args
+        == [
+            "-Xcompiler",
+            "-target",
+            "-Xcompiler",
+            "aarch64-unknown-linux-gnu"
+        ]));
+}
+
+#[test]
 fn clang_android() {
     let target = "arm-linux-androideabi";
 
@@ -1797,7 +1869,8 @@ fn clang_android() {
             .host("x86_64-pc-windows-msvc")
             .file("foo.c")
             .compile("foo");
-        test.cmd(0).must_have("--target=arm-linux-androideabi");
+        test.cmd(0)
+            .must_have_in_order("-target", "arm-linux-androideabi");
 
         // The NDK probe runs in the environment `Build::env` set up, so it
         // finds the `llvm-ar` this test put on `PATH` rather than falling
@@ -1814,7 +1887,48 @@ fn clang_android() {
             .shim("arm-linux-androideabi-ar")
             .shim("llvm-ar");
         test.gcc().target(target).file("foo.c").compile("foo");
-        test.cmd(0).must_not_have("--target=arm-linux-androideabi");
+        test.cmd(0)
+            .must_not_have("-target")
+            .must_not_have("--target=arm-linux-androideabi");
+    }
+}
+
+#[test]
+fn clang_android_wrapper_preserves_api_level() {
+    for (name, target, clang_target) in [
+        (
+            "armv7a-linux-androideabi21-clang",
+            "armv7-linux-androideabi",
+            "armv7a-linux-androideabi21",
+        ),
+        (
+            "i686-linux-android23-clang",
+            "i686-linux-android",
+            "i686-linux-android23",
+        ),
+    ] {
+        let mut test = Test::new();
+        test.shim(name);
+        test.env.set("CC", test.td.path().join(name));
+        let compiler = test.gcc().target(target).get_compiler();
+        let args = compiler.args();
+        if cfg!(windows) {
+            assert_eq!(compiler.path(), test.td.path().join("clang.exe"));
+            assert_eq!(args.iter().filter(|arg| *arg == "-target").count(), 1);
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["-target", clang_target]));
+            assert_eq!(
+                args.iter().any(|arg| arg == "-mstackrealign"),
+                target == "i686-linux-android"
+            );
+        } else {
+            assert_eq!(compiler.path(), test.td.path().join(name));
+            assert!(!args.iter().any(|arg| arg == "-target"));
+        }
+        assert!(!args
+            .iter()
+            .any(|arg| arg.to_str().unwrap().starts_with("--target=")));
     }
 }
 
@@ -1834,15 +1948,19 @@ fn clang_android_name_ignores_case() {
     assert!(compiler.is_like_clang());
     let target_args = compiler
         .args()
-        .iter()
-        .map(|arg| arg.to_str().unwrap())
-        .filter(|arg| arg.starts_with("--target="))
+        .windows(2)
+        .filter(|args| args[0] == "-target")
+        .map(|args| args[1].to_str().unwrap())
         .collect::<Vec<_>>();
 
     if cfg!(windows) {
         // On Windows, cc runs the NDK's clang directly with the script's target.
         assert_eq!(compiler.path(), test.td.path().join("clang.exe"));
-        assert_eq!(target_args, ["--target=arm-linux-androideabi"]);
+        assert_eq!(target_args, ["arm-linux-androideabi"]);
+        assert!(!compiler
+            .args()
+            .iter()
+            .any(|arg| arg.to_str().unwrap().starts_with("--target=")));
     } else {
         // Elsewhere, cc runs the script, which passes the target itself.
         assert_eq!(compiler.path(), test.td.path().join(name));
@@ -1869,7 +1987,7 @@ fn llvm_mingw_wrapper_name_ignores_case() {
         !compiler
             .args()
             .iter()
-            .any(|arg| arg.to_str().unwrap().starts_with("--target=")),
+            .any(|arg| arg == "-target" || arg.to_str().unwrap().starts_with("--target=")),
         "{:?}",
         compiler.args()
     );
