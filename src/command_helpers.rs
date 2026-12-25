@@ -393,8 +393,13 @@ fn missing_target_header(line: &[u8]) -> bool {
 fn write_warning(line: &[u8]) {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
+    write_warning_to(&mut stdout, line);
+}
+
+fn write_warning_to(mut stdout: impl Write, line: &[u8]) {
+    let line = String::from_utf8_lossy(line);
     let _ = stdout.write_all(b"cargo:warning=");
-    let _ = stdout.write_all(line);
+    let _ = stdout.write_all(line.as_bytes());
     let _ = stdout.write_all(b"\n");
 }
 
@@ -825,6 +830,19 @@ mod tests {
         let stderr = b"expando.c\n\nsecond\n";
         let warnings: Vec<_> = stderr_warnings(stderr, None).collect();
         assert_eq!(warnings, [&b"expando.c"[..], &b"second"[..]]);
+    }
+
+    #[test]
+    fn warning_output_is_valid_utf8_for_cargo() {
+        let mut output = Vec::new();
+        write_warning_to(
+            &mut output,
+            b"error C2027: utilisation du type non d\xE9fini",
+        );
+        assert_eq!(
+            output,
+            b"cargo:warning=error C2027: utilisation du type non d\xEF\xBF\xBDfini\n"
+        );
     }
 }
 
