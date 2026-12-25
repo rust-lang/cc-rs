@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.15.0...cc-v1.16.0) - 2026-12-25
+
+### Added
+
+- inherit x86 target features with MSVC and clang-cl ([#2197](https://github.com/rust-lang/cc-rs/pull/2197))
+
+### Fixed
+
+- *(apple)* don't pass the library search path when compiling for Mac Catalyst ([#2204](https://github.com/rust-lang/cc-rs/pull/2204))
+- detect GNU cross-compilers for bare-metal riscv32ima and riscv64im ([#2193](https://github.com/rust-lang/cc-rs/pull/2193))
+- keep compiler diagnostics that are not valid UTF-8 ([#2198](https://github.com/rust-lang/cc-rs/pull/2198))
+- *(target-parsing)* Fix parsing wasm32-webp2 ([#2192](https://github.com/rust-lang/cc-rs/pull/2192))
+
+### Other
+
+- Regenerate target info ([#2202](https://github.com/rust-lang/cc-rs/pull/2202))
+- explain Windows MSVC and clang-cl setup ([#2182](https://github.com/rust-lang/cc-rs/pull/2182))
+- clarify when Tool::cc_env returns a wrapper command ([#2189](https://github.com/rust-lang/cc-rs/pull/2189))
+- give `ar` longer batches outside Windows ([#2188](https://github.com/rust-lang/cc-rs/pull/2188))
+
 ## [1.15.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.14.0...cc-v1.15.0) - 2026-12-18
 
 ### Added
