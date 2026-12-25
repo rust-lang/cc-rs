@@ -426,14 +426,22 @@ impl RustcCodegenFlags {
                 push_if_supported(format!("-mcmodel={value}").into());
             }
             // https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-fno-vectorize
-            // https://gcc.gnu.org/onlinedocs/gnat_ugn/Vectorization-of-loops.html
+            // https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html#index-ftree-loop-vectorize
             if self.no_vectorize_loops {
-                push_if_supported("-fno-vectorize".into());
+                push_if_supported(if family == ToolFamily::Gnu {
+                    "-fno-tree-loop-vectorize".into()
+                } else {
+                    "-fno-vectorize".into()
+                });
             }
             // https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-fno-slp-vectorize
-            // https://gcc.gnu.org/onlinedocs/gnat_ugn/Vectorization-of-loops.html
+            // https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html#index-ftree-slp-vectorize
             if self.no_vectorize_slp {
-                push_if_supported("-fno-slp-vectorize".into());
+                push_if_supported(if family == ToolFamily::Gnu {
+                    "-fno-tree-slp-vectorize".into()
+                } else {
+                    "-fno-slp-vectorize".into()
+                });
             }
             if let Some(value) = self.relocation_model.as_deref() {
                 let cc_flag = match value {
