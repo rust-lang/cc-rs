@@ -25,6 +25,8 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) struct CargoOutput {
     pub(crate) metadata: bool,
+    /// Whether to print `cargo:rerun-if-env-changed` lines, if `metadata` is on.
+    pub(crate) rerun_if_env_changed: bool,
     pub(crate) warnings: bool,
     pub(crate) debug: bool,
     pub(crate) output: OutputKind,
@@ -52,6 +54,7 @@ impl CargoOutput {
         #[allow(clippy::disallowed_methods)]
         Self {
             metadata: true,
+            rerun_if_env_changed: true,
             warnings: true,
             output: OutputKind::Forward,
             debug: match std::env::var_os("CC_ENABLE_DEBUG_OUTPUT") {
@@ -147,6 +150,7 @@ impl CargoOutput {
 
     pub(crate) fn print_debug(&self, arg: &dyn Display) {
         if self.metadata
+            && self.rerun_if_env_changed
             && self
                 .checked_dbg_var
                 .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
