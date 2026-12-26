@@ -1,6 +1,6 @@
 [package]
 name = "cc"
-version = "1.10.0"
+version = "1.16.0"
 edition.workspace = true
 rust-version.workspace = true
 description = """
@@ -23,6 +23,7 @@ all-features = true
 
 [workspace]
 members = [
+    "dev-tools/cc-bench",
     "dev-tools/cc-test",
     "dev-tools/gen-target-info",
     "dev-tools/gen-windows-sys-binding",
@@ -52,7 +53,7 @@ missing_docs = "warn"
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(disable_clang_cl_tests)"] }
 
 [dependencies]
-find-msvc-tools = { path = "find-msvc-tools", version = "0.1.15" }
+find-msvc-tools = { path = "find-msvc-tools", version = "0.1.18" }
 jobserver = { version = "0.1.32", default-features = false, optional = true }
 shlex = "2.0.1"
 

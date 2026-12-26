@@ -7,6 +7,143 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.15.0...cc-v1.16.0) - 2026-12-25
+
+### Added
+
+- inherit x86 target features with MSVC and clang-cl ([#2197](https://github.com/rust-lang/cc-rs/pull/2197))
+
+### Fixed
+
+- *(apple)* don't pass the library search path when compiling for Mac Catalyst ([#2204](https://github.com/rust-lang/cc-rs/pull/2204))
+- detect GNU cross-compilers for bare-metal riscv32ima and riscv64im ([#2193](https://github.com/rust-lang/cc-rs/pull/2193))
+- keep compiler diagnostics that are not valid UTF-8 ([#2198](https://github.com/rust-lang/cc-rs/pull/2198))
+- *(target-parsing)* Fix parsing wasm32-webp2 ([#2192](https://github.com/rust-lang/cc-rs/pull/2192))
+
+### Other
+
+- Regenerate target info ([#2202](https://github.com/rust-lang/cc-rs/pull/2202))
+- explain Windows MSVC and clang-cl setup ([#2182](https://github.com/rust-lang/cc-rs/pull/2182))
+- clarify when Tool::cc_env returns a wrapper command ([#2189](https://github.com/rust-lang/cc-rs/pull/2189))
+- give `ar` longer batches outside Windows ([#2188](https://github.com/rust-lang/cc-rs/pull/2188))
+
+## [1.15.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.14.0...cc-v1.15.0) - 2026-12-18
+
+### Added
+
+- explain missing target headers when cross-compiling with clang ([#2169](https://github.com/rust-lang/cc-rs/pull/2169))
+
+### Fixed
+
+- *(parallel)* don't fail the build when a child exit can't be waited for ([#2179](https://github.com/rust-lang/cc-rs/pull/2179))
+- *(ci)* do not build cc-bench in testing ([#2173](https://github.com/rust-lang/cc-rs/pull/2173))
+
+### Other
+
+- explain when environment flags override Build::flag ([#2171](https://github.com/rust-lang/cc-rs/pull/2171))
+
+## [1.14.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.13.0...cc-v1.14.0) - 2026-12-11
+
+### Added
+
+- *(msvc)* use command files for large archives ([#2163](https://github.com/rust-lang/cc-rs/pull/2163))
+- add external header include directories ([#2153](https://github.com/rust-lang/cc-rs/pull/2153))
+
+### Fixed
+
+- *(target-parsing)* set ELFv1/ELFv2 ABI for powerpc64{,le}-oe-linux-gnu ([#2160](https://github.com/rust-lang/cc-rs/pull/2160))
+- support windows-bindgen 0.101 in gen-windows-sys-binding ([#2155](https://github.com/rust-lang/cc-rs/pull/2155))
+- *(emscripten)* use emcc.exe on Windows ([#2151](https://github.com/rust-lang/cc-rs/pull/2151))
+- *(find-msvc-tools)* stop registry key iteration after RegEnumKeyExW error ([#2142](https://github.com/rust-lang/cc-rs/pull/2142))
+- *(msvc)* make archive batching independent of output directory length ([#2149](https://github.com/rust-lang/cc-rs/pull/2149))
+
+### Other
+
+- benchmark compiler detection and flag support checks ([#2156](https://github.com/rust-lang/cc-rs/pull/2156))
+- Regenerate target info ([#2158](https://github.com/rust-lang/cc-rs/pull/2158))
+- add cc-bench crate with fake-compiler benchmarks ([#2150](https://github.com/rust-lang/cc-rs/pull/2150))
+
+## [1.13.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.12.0...cc-v1.13.0) - 2026-12-04
+
+### Added
+
+- add Build::build_for_host ([#2145](https://github.com/rust-lang/cc-rs/pull/2145))
+- support reproducible CodeView for non-cl clang ([#2137](https://github.com/rust-lang/cc-rs/pull/2137))
+- enable reproducible CodeView with `CC_REPRODUCIBLE_CODEVIEW` ([#2136](https://github.com/rust-lang/cc-rs/pull/2136))
+
+### Changed
+
+- inherit RUSTFLAGS only when compiling for Cargo's target ([#2130](https://github.com/rust-lang/cc-rs/pull/2130))
+
+### Fixed
+
+- don't write a timestamp into objects from clang for MSVC targets ([#2141](https://github.com/rust-lang/cc-rs/pull/2141))
+- ban unwrap/expect in library code ([#2138](https://github.com/rust-lang/cc-rs/pull/2138))
+- give Build::env's last value for a variable to what cc reads ([#2134](https://github.com/rust-lang/cc-rs/pull/2134))
+- forward -Cdwarf-version only when debug info is on ([#2133](https://github.com/rust-lang/cc-rs/pull/2133))
+- treat an empty CROSS_COMPILE as no prefix ([#2132](https://github.com/rust-lang/cc-rs/pull/2132))
+- *(msvc)* don't leave the flag probe's object in the temp dir ([#2131](https://github.com/rust-lang/cc-rs/pull/2131))
+- match OUT_DIR and CARGO_MANIFEST_DIR by path component in object names ([#2129](https://github.com/rust-lang/cc-rs/pull/2129))
+- *(cuda)* don't look for clang first as nvcc's host compiler ([#2126](https://github.com/rust-lang/cc-rs/pull/2126))
+- *(cuda)* run flag checks with nvcc the way the compile does ([#2124](https://github.com/rust-lang/cc-rs/pull/2124))
+- *(cuda)* don't detect the compiler family of nvcc ([#2122](https://github.com/rust-lang/cc-rs/pull/2122))
+
+### Other
+
+- extend trim-paths inheritance to external source roots ([#2146](https://github.com/rust-lang/cc-rs/pull/2146))
+- Regenerate target info ([#2143](https://github.com/rust-lang/cc-rs/pull/2143))
+- fewer processes and syscalls per build ([#2135](https://github.com/rust-lang/cc-rs/pull/2135))
+
+## [1.12.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.11.3...cc-v1.12.0) - 2026-11-27
+
+### Added
+
+- pass `CPPFLAGS` to C and C++ compiles ([#2115](https://github.com/rust-lang/cc-rs/pull/2115))
+
+### Fixed
+
+- *(find-msvc-tools)* guard null BSTR UB and COM enumerator infinite loop ([#2119](https://github.com/rust-lang/cc-rs/pull/2119))
+- *(msvc)* let the archiver find `Ole32.lib` and other objects given by name ([#2114](https://github.com/rust-lang/cc-rs/pull/2114))
+- *(arm64ec)* explicitly specify `/machine:arm64ec` for `arm64ec-pc-windows-msvc` ([#2111](https://github.com/rust-lang/cc-rs/pull/2111))
+
+### Other
+
+- Regenerate target info ([#2118](https://github.com/rust-lang/cc-rs/pull/2118))
+
+## [1.11.3](https://github.com/rust-lang/cc-rs/compare/cc-v1.11.2...cc-v1.11.3) - 2026-11-20
+
+### Other
+
+- say which arguments the archiver gets on MSVC targets ([#2109](https://github.com/rust-lang/cc-rs/pull/2109))
+- note that `Debug` of the commands cc returns lists the environment on Unix ([#2098](https://github.com/rust-lang/cc-rs/pull/2098))
+
+## [1.11.2](https://github.com/rust-lang/cc-rs/compare/cc-v1.11.1...cc-v1.11.2) - 2026-11-13
+
+### Fixed
+
+- keep GCC from merging identical variables under AddressSanitizer ([#2094](https://github.com/rust-lang/cc-rs/pull/2094))
+
+### Other
+
+- Regenerate target info ([#2099](https://github.com/rust-lang/cc-rs/pull/2099))
+
+## [1.11.1](https://github.com/rust-lang/cc-rs/compare/cc-v1.11.0...cc-v1.11.1) - 2026-11-06
+
+### Fixed
+
+- *(target-parsing)* wasm32-none-component ([#2056](https://github.com/rust-lang/cc-rs/pull/2056))
+
+## [1.11.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.10.0...cc-v1.11.0) - 2026-10-30
+
+### Added
+
+- add reproducible CodeView and source path remapping ([#2071](https://github.com/rust-lang/cc-rs/pull/2071))
+
+### Fixed
+
+- pass `.cc` sources to cl.exe as one `-Tp<path>` argument ([#2063](https://github.com/rust-lang/cc-rs/pull/2063))
+- pass -march=x86-64 to GCC on x86_64 Linux ([#2061](https://github.com/rust-lang/cc-rs/pull/2061))
+
 ## [1.10.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.9.0...cc-v1.10.0) - 2026-10-23
 
 ### Added

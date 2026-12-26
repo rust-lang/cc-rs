@@ -316,6 +316,334 @@ fn gnu_x86_64_no_plt() {
 }
 
 #[test]
+fn gnu_x86_64_linux_pins_baseline_cpu() {
+    for target in &["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
+        let test = Test::gnu();
+        test.gcc()
+            .target(target)
+            .host(target)
+            .file("foo.c")
+            .compile("foo");
+
+        test.cmd(0).must_have("-march=x86-64");
+    }
+}
+
+#[test]
+fn gnu_x86_64_keeps_compiler_default_outside_linux() {
+    for target in &[
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-gnu",
+        "x86_64-unknown-freebsd",
+    ] {
+        let test = Test::gnu();
+        // On a Windows host cc would run `gcc.exe` for the MinGW target, which
+        // is not one of the shims.
+        test.gcc()
+            .target(target)
+            .host(target)
+            .compiler(test.td.path().join("cc"))
+            .file("foo.c")
+            .compile("foo");
+
+        test.cmd(0).must_not_have("-march=x86-64");
+    }
+}
+
+#[test]
+fn gnu_x86_64_linux_pins_baseline_cpu_through_nvcc() {
+    // nvcc takes only its own options, so the host compiler's go through `-Xcompiler`.
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    let compiler = test
+        .gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .try_get_compiler()
+        .unwrap();
+    let args: Vec<_> = compiler
+        .args()
+        .iter()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-Xcompiler", "-march=x86-64"]),
+        "{args:?}"
+    );
+}
+
+/// nvcc gets the family of the host compiler it runs, so cc doesn't detect the
+/// family of nvcc itself, which would run nvcc without `-ccbin`.
+#[test]
+fn cuda_takes_family_from_host_compiler() {
+    // The host compiler, and a default flag of its family that nvcc gets
+    // through `-Xcompiler`.
+    for (target, host, archiver, host_flag) in [
+        ("x86_64-unknown-linux-gnu", "c++", "ar", "-fPIC"),
+        ("x86_64-pc-windows-msvc", "cl", "lib.exe", "-nologo"),
+    ] {
+        for ccbin in [true, false] {
+            let mut test = Test::gnu();
+            test.shim("nvcc").shim("cl").shim("lib.exe");
+            test.env.set("NVCC", test.td.path().join("nvcc"));
+            test.env.set("CXX", host);
+            test.collect_family_detection_probes();
+            let mut build = test.gcc();
+            build
+                .target(target)
+                .host(target)
+                .cuda(true)
+                .cudart("none")
+                .ccbin(ccbin)
+                .archiver(test.td.path().join(archiver))
+                .file("foo.cu");
+            build.try_compile("foo").unwrap();
+
+            assert!(test.family_detection_probes_must_run(host) > 0);
+            // nvcc runs in the build's environment, which holds `NVCC`.
+            let nvcc = build.try_get_compiler().unwrap().to_command();
+            assert!(
+                nvcc.get_envs().any(|(key, _)| key == "NVCC"),
+                "{target}: nvcc doesn't run in the build's environment"
+            );
+            let compile = test.cmd_for_source("foo.cu");
+            assert_eq!(compile.program, test.td.path().join("nvcc"));
+            if ccbin {
+                compile.must_have(format!("-ccbin={host}"));
+            } else {
+                assert!(
+                    !compile.args.iter().any(|arg| arg.starts_with("-ccbin")),
+                    "{:?}",
+                    compile.args
+                );
+            }
+            assert!(
+                compile
+                    .args
+                    .windows(2)
+                    .any(|pair| pair == ["-Xcompiler", host_flag]),
+                "{target}: {:?}",
+                compile.args
+            );
+        }
+    }
+}
+
+/// Each argument of an nvcc command other than `-Xcompiler`, and whether it
+/// comes after `-Xcompiler`, which passes it on to the host compiler. A
+/// `-Xcompiler` that passes on another `-Xcompiler` or nothing is listed too.
+fn nvcc_args(args: &[String]) -> Vec<(&str, bool)> {
+    let mut nvcc_args = Vec::new();
+    let mut for_host = false;
+    for arg in args {
+        if arg == "-Xcompiler" && !for_host {
+            for_host = true;
+        } else {
+            nvcc_args.push((arg.as_str(), for_host));
+            for_host = false;
+        }
+    }
+    if for_host {
+        nvcc_args.push(("-Xcompiler", false));
+    }
+    nvcc_args
+}
+
+/// A CUDA flag check runs nvcc the way the compile does: with the same
+/// `-ccbin`, and with the host compiler's flags after `-Xcompiler`, the flag
+/// it checks included.
+#[test]
+fn cuda_flag_check_runs_nvcc_like_the_compile() {
+    for (target, host, archiver, host_default) in [
+        (
+            "x86_64-unknown-linux-gnu",
+            "c++",
+            "ar",
+            "-ffunction-sections",
+        ),
+        ("x86_64-pc-windows-msvc", "cl", "lib.exe", "-nologo"),
+    ] {
+        for ccbin in [true, false] {
+            for supported in [true, false] {
+                let mut test = Test::gnu();
+                test.shim("nvcc").shim("cl").shim("lib.exe");
+                test.env.set("NVCC", test.td.path().join("nvcc"));
+                test.env.set("CXX", host);
+                test.collect_flag_supported_probes();
+                let mut build = test.gcc();
+                build
+                    .target(target)
+                    .host(target)
+                    .cuda(true)
+                    .cudart("none")
+                    .ccbin(ccbin)
+                    .archiver(test.td.path().join(archiver))
+                    // Like nvcc, the shim rejects a host compiler flag given
+                    // to it directly.
+                    .env("CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER", "-Wchecked")
+                    .flag_if_supported("-Wchecked")
+                    .file("foo.cu");
+                if !supported {
+                    build.env("CC_SHIM_FAIL_IF_ARG", "-Wchecked");
+                }
+                build.try_compile("foo").unwrap();
+
+                let check = test.get_flag_supported_probes(0);
+                check.must_run("nvcc");
+                let compile = test.cmd_for_source("foo.cu");
+                let ccbin_arg = format!("-ccbin={host}");
+                assert_eq!(check.has(ccbin_arg.as_ref()), ccbin, "{:?}", check.args);
+                assert_eq!(compile.has(ccbin_arg.as_ref()), ccbin, "{:?}", compile.args);
+
+                let check_args = nvcc_args(&check.args);
+                let compile_args = nvcc_args(&compile.args);
+                assert!(check_args.contains(&("-Wchecked", true)), "{check_args:?}");
+                assert_eq!(compile_args.contains(&("-Wchecked", true)), supported);
+                for args in [&check_args, &compile_args] {
+                    assert!(args.contains(&(host_default, true)), "{args:?}");
+                }
+                // Each other flag that both pass goes to nvcc the same way.
+                for check_arg in check_args.iter().filter(|(arg, _)| *arg != "-Wchecked") {
+                    if let Some(compile_arg) = compile_args.iter().find(|arg| arg.0 == check_arg.0)
+                    {
+                        assert_eq!(check_arg, compile_arg, "{target}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// For a Clang host the check leaves out a `-v` from `CXXFLAGS`, since Clang's
+/// verbose output on stderr would fail it. On a CUDA build the `-Xcompiler`
+/// before it has to go too, or it would take the next argument.
+#[test]
+fn cuda_flag_check_drops_verbose_flag_with_its_xcompiler() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc").shim("clang++");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "clang++");
+    test.env.set("CXXFLAGS", "-DBEFORE -v -DAFTER -v");
+    test.collect_flag_supported_probes();
+    let supported = test
+        .gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .is_flag_supported("-Wchecked")
+        .unwrap();
+    assert!(supported);
+
+    let check = test.get_flag_supported_probes(0);
+    check.must_run("nvcc").must_not_have("-v");
+    // Every `-Xcompiler` still passes on the argument it came with.
+    let check_args = nvcc_args(&check.args);
+    assert!(
+        !check_args.iter().any(|(arg, _)| *arg == "-Xcompiler"),
+        "{check_args:?}"
+    );
+    assert!(
+        check_args.windows(5).any(|args| args
+            == [
+                ("-Wchecked", true),
+                ("-DBEFORE", true),
+                ("-DAFTER", true),
+                ("-Wno-unused-command-line-argument", true),
+                ("-o", false),
+            ]),
+        "{check_args:?}"
+    );
+}
+
+/// `ccbin` and `prefer_clang_cl_over_msvc` change the host compiler a CUDA
+/// flag check runs, so clones that differ in them don't share an answer.
+#[test]
+fn cuda_flag_check_cache_key_has_host_compiler_options() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CXX", "c++");
+    let mut with_ccbin = test.gcc();
+    with_ccbin
+        .target(target)
+        .host(target)
+        .cuda(true)
+        // The check only passes without `-ccbin`.
+        .env("CC_SHIM_FAIL_IF_ARG", "-ccbin=c++");
+    let mut without_ccbin = with_ccbin.clone();
+    without_ccbin.ccbin(false);
+    assert!(!with_ccbin.is_flag_supported("-Wchecked").unwrap());
+    assert!(without_ccbin.is_flag_supported("-Wchecked").unwrap());
+    drop(test);
+
+    // cc finds the host compiler, as `CXX` isn't set. A Windows host finds
+    // `cl.exe` in Visual Studio, other hosts the one in `VCINSTALLDIR`, and
+    // preferring clang-cl gives another host compiler on both.
+    #[cfg(windows)]
+    let mut test = Test::msvc_autodetect();
+    #[cfg(not(windows))]
+    let (mut test, _) = msvc_prefer_clang_cl_env::test_with_cl_exe();
+    test.shim("nvcc").shim("c++");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.collect_flag_supported_probes();
+    let mut cl = test.gcc();
+    cl.cuda(true).cargo_warnings(false);
+    let mut clang_cl = cl.clone();
+    clang_cl.prefer_clang_cl_over_msvc(true);
+    assert!(cl.is_flag_supported("-Wchecked").unwrap());
+    assert!(clang_cl.is_flag_supported("-Wchecked").unwrap());
+    let ccbin = |i| {
+        let check = test.get_flag_supported_probes(i);
+        let ccbin = check
+            .args
+            .into_iter()
+            .find(|arg| arg.starts_with("-ccbin="));
+        ccbin.unwrap()
+    };
+    assert_ne!(ccbin(0), ccbin(1));
+}
+
+/// A CUDA build that finds nvcc checks a flag for the host compiler, and one
+/// given the same nvcc with `Build::compiler` checks it for nvcc, so the two
+/// don't share an answer, whichever checks first.
+#[test]
+fn cuda_flag_check_cache_key_has_found_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    for found_first in [true, false] {
+        let mut test = Test::gnu();
+        test.shim("nvcc");
+        let nvcc = test.td.path().join("nvcc");
+        test.env.set("NVCC", &nvcc);
+        test.env.set("CXX", "c++");
+        let mut found = test.gcc();
+        found
+            .target(target)
+            .host(target)
+            .cuda(true)
+            .cargo_warnings(false)
+            // Like nvcc, the shim rejects a host compiler flag given to it
+            // directly.
+            .env("CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER", "-Wchecked");
+        let mut given = found.clone();
+        given.compiler(&nvcc);
+        let supported = |build: &cc::Build| build.is_flag_supported("-Wchecked").unwrap();
+        if found_first {
+            assert!(supported(&found));
+            assert!(!supported(&given));
+        } else {
+            assert!(!supported(&given));
+            assert!(supported(&found));
+        }
+    }
+}
+
+#[test]
 fn gnu_aarch64_none_no_pic() {
     for target in &["aarch64-unknown-none-softfloat", "aarch64-unknown-none"] {
         let test = Test::gnu();
@@ -468,6 +796,32 @@ fn flag_if_supported_without_out_dir() {
     test.get_flag_supported_probes(0)
         .must_have("-Wall")
         .must_have("-c");
+}
+
+/// Without `OUT_DIR`, the probe's object is a tempfile. `cl.exe` adds `.obj`
+/// to an output path without an extension, which would leave the object
+/// behind when the tempfile is removed, so the path must have one.
+#[test]
+fn msvc_flag_if_supported_without_out_dir_object_has_extension() {
+    let mut test = Test::msvc();
+    test.env.remove("OUT_DIR");
+    test.collect_flag_supported_probes();
+
+    test.gcc_without_out_dir()
+        .flag_if_supported("-W4")
+        .try_get_compiler()
+        .unwrap();
+
+    let probe = test.get_flag_supported_probes(0);
+    let fo = probe
+        .args
+        .iter()
+        .find(|arg| arg.starts_with("-Fo"))
+        .unwrap_or_else(|| panic!("no -Fo in {:?}", probe.args));
+    assert!(
+        std::path::Path::new(&fo[3..]).extension().is_some(),
+        "the probe object needs an extension: {fo:?}"
+    );
 }
 
 /// cc's own probing invocations run in the environment `Build::env` sets up,
@@ -767,6 +1121,13 @@ fn msvc_std_c() {
     test.cmd(0).must_have("-std:c11");
 }
 
+/// `src` joined to cl.exe's `-Tp`, the way cc passes a `.cc` source.
+fn joined_tp(src: &std::path::Path) -> std::ffi::OsString {
+    let mut arg = std::ffi::OsString::from("-Tp");
+    arg.push(src);
+    arg
+}
+
 #[test]
 fn msvc_cpp_cc_source_not_treated_as_object() {
     // Regression test for issue #1877
@@ -777,7 +1138,7 @@ fn msvc_cpp_cc_source_not_treated_as_object() {
     // `-Fo` output (e.g. `*-mimalloc-static.o`) is never generated.
     // libmimalloc-sys 0.1.49 writes `OUT_DIR/mimalloc-static.cc` when
     // `cpp(true)` on MSVC. Use per-file `-Tp` only for `.cc` rather than `/TP`,
-    // which would compile every following input as C++.
+    // which would compile every input as C++.
 
     let test = Test::msvc();
     let src = test.td.path().join("mimalloc-static.cc");
@@ -798,23 +1159,17 @@ fn msvc_cpp_cc_source_not_treated_as_object() {
         intermediates[0]
     );
 
+    // The path is joined to `-Tp`, so wrappers that parse cl's arguments
+    // can't read `-Tp` as a flag of its own and the path as another input.
     test.cmd(0)
-        .must_have("-Tp")
+        .must_have(joined_tp(&src))
+        .must_not_have("-Tp")
+        .must_not_have(&src)
         .must_not_have("-TP")
         .must_have("-std:c++17")
-        .must_have("-c")
-        .must_have(&src);
+        .must_have("-c");
 
     let compile_args = &test.cmd(0).args;
-    let src_pos = compile_args
-        .iter()
-        .position(|arg| std::path::Path::new(arg) == src.as_path())
-        .expect("`.cc` source should be passed to the compiler");
-    assert_eq!(
-        compile_args[src_pos - 1],
-        "-Tp",
-        "`.cc` must be the immediate argument to `-Tp`, not a positional object: {compile_args:?}"
-    );
     assert!(
         compile_args
             .iter()
@@ -830,18 +1185,44 @@ fn msvc_cpp_cc_source_not_treated_as_object() {
 }
 
 #[test]
+fn msvc_cpp_expand_cc_source_joins_tp() {
+    // `expand` passes the source to cl the same way as a compile.
+    let test = Test::msvc();
+    let src = test.td.path().join("mimalloc-static.cc");
+    // The shim records the command, then declines to preprocess.
+    assert!(test
+        .gcc()
+        .cpp(true)
+        .file(&src)
+        .cargo_warnings(false)
+        .try_expand()
+        .is_err());
+
+    test.cmd_for_source(joined_tp(&src))
+        .must_have("-E")
+        .must_not_have("-Tp")
+        .must_not_have(&src);
+}
+
+#[test]
 fn msvc_cpp_does_not_pass_tp_for_c_or_cpp() {
     // `-Tp` is only required for `.cc`. Passing it (or `/TP`) for `.c` would
     // compile C as C++.
     let test = Test::msvc();
     let c_src = test.td.path().join("foo.c");
     let cpp_src = test.td.path().join("bar.cpp");
+    let cc_src = test.td.path().join("baz.cc");
     test.gcc()
         .cpp(true)
         .file(&c_src)
         .file(&cpp_src)
+        .file(&cc_src)
         .compile("foo");
 
+    // With `parallel`, this also covers the parallel path.
+    test.cmd_for_source(joined_tp(&cc_src))
+        .must_not_have("-Tp")
+        .must_not_have(&cc_src);
     test.cmd_for_source(&c_src)
         .must_not_have("-Tp")
         .must_not_have("/Tp")
@@ -1077,6 +1458,24 @@ mod msvc_masm_fallback {
         out.push(test.td.path().join("libfoo.a"));
         assert_eq!(test.cmd_for_source(out).program, llvm_bin.join("llvm-lib"));
     }
+
+    #[test]
+    fn clang_cl_archiver_is_llvm_lib_next_to_it_arm64ec() {
+        let test = Test::new();
+        let llvm_bin = clang_cl_with(&test, "llvm-lib");
+        test.gcc()
+            .target("arm64ec-pc-windows-msvc")
+            .host("arm64ec-pc-windows-msvc")
+            .compiler(llvm_bin.join("clang-cl"))
+            .file("foo.c")
+            .compile("foo");
+
+        let mut out = OsString::from("-out:");
+        out.push(test.td.path().join("libfoo.a"));
+        let archive = test.cmd_for_source(out);
+        assert_eq!(archive.program, llvm_bin.join("llvm-lib"));
+        archive.must_have("/machine:arm64ec");
+    }
 }
 
 #[test]
@@ -1263,7 +1662,8 @@ fn clang_apple_mac_catalyst() {
     let sdkroot = core::str::from_utf8(&output.stdout).unwrap().trim();
 
     let test = Test::clang();
-    test.gcc()
+    let mut build = test.gcc();
+    build
         .target("aarch64-apple-ios-macabi")
         .env("IPHONEOS_DEPLOYMENT_TARGET", "15.0")
         .file("foo.c")
@@ -1282,10 +1682,18 @@ fn clang_apple_mac_catalyst() {
         "-iframework",
         &format!("{sdkroot}/System/iOSSupport/System/Library/Frameworks"),
     );
-    execution.must_have(format!("-L{sdkroot}/System/iOSSupport/usr/lib"));
     execution.must_have(format!(
         "-F{sdkroot}/System/iOSSupport/System/Library/Frameworks"
     ));
+
+    // Only for linking. Clang warns about it when it compiles.
+    let lib_dir = format!("-L{sdkroot}/System/iOSSupport/usr/lib");
+    execution.must_not_have(&lib_dir);
+    // The shim cannot preprocess, but it records the command.
+    build.try_expand().unwrap_err();
+    test.cmd(3).must_have("-E").must_not_have(&lib_dir);
+    let compiler = build.get_compiler();
+    assert!(compiler.args().iter().any(|arg| *arg == *lib_dir));
 }
 
 #[cfg(target_os = "macos")]
@@ -2322,6 +2730,39 @@ fn gnu_ar_deterministic_flag() {
 
     test.cmd(1).must_have("cqD");
     test.cmd(2).must_have("sD");
+}
+
+/// `ar` gets 4000 bytes of object paths per call on Windows hosts, and
+/// longer batches elsewhere, where command lines may be far longer and GNU ar
+/// writes the whole archive again for each call.
+#[test]
+fn gnu_ar_batch_length_follows_the_host() {
+    let test = Test::gnu();
+    // With `foo.o`, about 6100 bytes of paths: two batches at 4000 bytes,
+    // one outside Windows.
+    let objects: Vec<_> = (0..2)
+        .map(|i| test.td.path().join(format!("{i:0>3000}.o")))
+        .collect();
+    test.gcc()
+        .file("foo.c")
+        .object(&objects[0])
+        .object(&objects[1])
+        .compile("foo");
+
+    if cfg!(windows) {
+        test.cmd(1)
+            .must_have("cqD")
+            .must_have(&objects[0])
+            .must_not_have(&objects[1]);
+        test.cmd(2).must_have("cqD").must_have(&objects[1]);
+        test.cmd(3).must_have("sD");
+    } else {
+        test.cmd(1)
+            .must_have("cqD")
+            .must_have(&objects[0])
+            .must_have(&objects[1]);
+        test.cmd(2).must_have("sD");
+    }
 }
 
 #[test]
@@ -3904,6 +4345,55 @@ fn env_snapshot_reaches_flag_support_probe() {
         .must_not_have("-Dset_after_first_read");
 }
 
+#[test]
+fn riscv_bare_metal_gnu_prefixes() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.remove("RUSTC_LINKER");
+    test.shim("riscv32-unknown-elf-gcc")
+        .shim("riscv64-unknown-elf-gcc");
+    test.env.set("PATH", test.td.path());
+
+    for (target, compiler) in [
+        ("riscv32ima-unknown-none-elf", "riscv32-unknown-elf-gcc"),
+        ("riscv64im-unknown-none-elf", "riscv64-unknown-elf-gcc"),
+    ] {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        assert_eq!(
+            build.try_get_compiler().unwrap().path(),
+            std::path::Path::new(compiler),
+            "{target}"
+        );
+    }
+}
+
+/// An empty `CROSS_COMPILE` is no prefix: the `RUSTC_LINKER` fallback still
+/// applies, and the compiler isn't `-gcc`.
+#[test]
+fn empty_cross_compile_falls_back_to_rustc_linker() {
+    let mut test = Test::gnu();
+    test.env.set("CROSS_COMPILE", "");
+    test.env.set("RUSTC_LINKER", "aarch64-linux-gnu-gcc");
+    let mut build = test.gcc();
+    build
+        .target("aarch64-unknown-linux-gnu")
+        .host("x86_64-unknown-linux-gnu");
+    let compiler = build.try_get_compiler().unwrap();
+    assert_eq!(
+        compiler.path(),
+        std::path::Path::new("aarch64-linux-gnu-gcc")
+    );
+
+    test.env.remove("RUSTC_LINKER");
+    let mut build = test.gcc();
+    build
+        .target("aarch64-unknown-linux-gnu")
+        .host("x86_64-unknown-linux-gnu");
+    let compiler = build.try_get_compiler().unwrap();
+    assert_ne!(compiler.path(), std::path::Path::new("-gcc"));
+}
+
 /// For a cross target, cc runs `<prefix>-ar --version` to pick the archiver,
 /// in the snapshot too.
 #[test]
@@ -4458,6 +4948,7 @@ fn cargo_variables_print_no_rerun_lines() {
         .collect();
     // cc's own variables still get one.
     assert!(rerun_lines.contains(&"CFLAGS"), "{stdout}");
+    assert!(rerun_lines.contains(&"CPPFLAGS"), "{stdout}");
     for (key, _) in CARGO_VARS {
         assert!(!rerun_lines.contains(&key), "{key}: {stdout}");
     }
@@ -4518,10 +5009,12 @@ fn msvc_create_archive() {
 fn msvc_archive_members_are_relative_to_out_dir() {
     let test = Test::msvc();
     let elsewhere = test.td.path().parent().unwrap().join("elsewhere.o");
+    // Tests run in the package folder, so `Cargo.toml` exists from the current
+    // directory. The shim doesn't read objects.
     test.gcc()
         .file("foo.c")
         .object(&elsewhere)
-        .object("relative.o")
+        .object("Cargo.toml")
         .compile("foo");
 
     // lib.exe names each member by the path it is given, so the objects in
@@ -4537,7 +5030,30 @@ fn msvc_archive_members_are_relative_to_out_dir() {
     ar.must_have(out)
         .must_have("9bb0a3195b9dd27a-foo.o")
         .must_have(&elsewhere)
-        .must_have(env::current_dir().unwrap().join("relative.o"));
+        .must_have(env::current_dir().unwrap().join("Cargo.toml"));
+}
+
+#[test]
+fn msvc_archive_passes_unknown_names_as_given() {
+    let test = Test::msvc();
+    test.gcc()
+        .file("foo.c")
+        .object("Ole32.lib")
+        .object("missing/foo.obj")
+        .compile("foo");
+
+    // Names that aren't found from the current directory are passed as given,
+    // and lib.exe looks for them in OUT_DIR and then along `LIB`.
+    let ar = test.cmd(1);
+    assert_eq!(
+        ar.cwd.canonicalize().unwrap(),
+        test.td.path().canonicalize().unwrap()
+    );
+    let current_dir = env::current_dir().unwrap();
+    ar.must_have("Ole32.lib")
+        .must_not_have(current_dir.join("Ole32.lib"))
+        .must_have("missing/foo.obj")
+        .must_not_have(current_dir.join("missing/foo.obj"));
 }
 
 #[test]
@@ -4589,7 +5105,15 @@ fn msvc_archive_with_args_in_ar_keeps_the_current_directory() {
 #[test]
 fn msvc_archive_arm64ec_members_are_relative_to_out_dir() {
     // `Test::msvc` sets the archiver itself, so cc wouldn't add `/machine:`.
-    let test = Test::msvc_autodetect();
+    let mut test = Test::msvc_autodetect();
+    // cc looks `lib.exe` up itself here. Where the ARM64 MSVC tools are
+    // installed that finds the real one, so describe a developer prompt for
+    // this target whose `PATH` has only the shim. A tool found this way runs
+    // in the snapshot without `Build::env`, so the shim's variable goes there.
+    test.env.set("VCINSTALLDIR", test.td.path());
+    test.env.set("VSCMD_ARG_TGT_ARCH", "arm64");
+    test.env.set("PATH", test.td.path());
+    test.env.set("CC_SHIM_OUT_DIR", test.td.path());
     test.gcc()
         .target("arm64ec-pc-windows-msvc")
         .compiler(test.td.path().join("cl"))
@@ -4610,16 +5134,20 @@ fn msvc_archive_arm64ec_members_are_relative_to_out_dir() {
 #[test]
 fn msvc_archive_batches_are_relative_to_out_dir() {
     let test = Test::msvc();
+    // Unknown wrappers retain batching rather than assuming @file support.
+    test.shim("custom-lib");
     // The archiver takes about 4000 bytes of paths at a time, so these go in
-    // two batches: `foo.o` and the first, then the second and `relative.o`.
+    // two batches: `foo.o` and the first, then the second and `Cargo.toml`,
+    // which exists from the current directory.
     let objects: Vec<_> = (0..2)
         .map(|i| test.td.path().join(format!("{i:0>3000}.o")))
         .collect();
     test.gcc()
+        .archiver(test.td.path().join("custom-lib"))
         .file("foo.c")
         .object(&objects[0])
         .object(&objects[1])
-        .object("relative.o")
+        .object("Cargo.toml")
         .compile("foo");
 
     // Every batch runs in OUT_DIR, and a relative object from elsewhere is
@@ -4636,7 +5164,32 @@ fn msvc_archive_batches_are_relative_to_out_dir() {
         .must_have(objects[0].file_name().unwrap());
     test.cmd(2)
         .must_have(objects[1].file_name().unwrap())
-        .must_have(env::current_dir().unwrap().join("relative.o"));
+        .must_have(env::current_dir().unwrap().join("Cargo.toml"));
+}
+
+#[test]
+fn msvc_archive_batches_use_relative_path_lengths() {
+    let test = Test::msvc();
+    test.shim("custom-lib");
+
+    // Two relative object names fit within the 4000-byte batch limit,
+    // but their absolute paths do not. Batching must use the paths
+    // actually passed to the archiver.
+    let names: Vec<_> = (0..3).map(|i| format!("{i:0>1997}.o")).collect();
+    let objects: Vec<_> = names.iter().map(|name| test.td.path().join(name)).collect();
+
+    test.gcc()
+        .archiver(test.td.path().join("custom-lib"))
+        .try_create_archive("foo", &objects)
+        .unwrap();
+
+    test.cmd(0)
+        .must_have_in_order(&names[0], &names[1])
+        .must_not_have(&names[2]);
+    test.cmd(1)
+        .must_have(&names[2])
+        .must_not_have(&names[0])
+        .must_not_have(&names[1]);
 }
 
 #[test]
@@ -4891,6 +5444,455 @@ fn create_archive_and_emit_link_directives_match_compile() {
         }
         for how in hows {
             assert_eq!(run(target, how), compile, "{target} {how}");
+        }
+    }
+}
+
+#[test]
+fn reproducible_codeview_plain_clang() {
+    for (target, explicit_codeview, expected) in [
+        ("aarch64-pc-windows-msvc", false, true),
+        ("x86_64-pc-windows-gnu", false, false),
+        ("x86_64-pc-windows-gnullvm", false, false),
+        ("x86_64-pc-windows-gnu", true, false),
+    ] {
+        let test = Test::clang();
+        let mut build = test.gcc();
+        if explicit_codeview {
+            build.flag("-gcodeview");
+        }
+        build
+            .target(target)
+            .compiler(test.td.path().join("clang"))
+            .reproducible_codeview(true)
+            .file("foo.c")
+            .try_compile_intermediates()
+            .unwrap();
+
+        let cmd = test.cmd(0);
+        if expected {
+            assert!(cmd
+                .args
+                .windows(2)
+                .any(|pair| pair == ["-Xclang", "-gno-codeview-command-line"]));
+        } else {
+            cmd.must_not_have("-gno-codeview-command-line")
+                .must_not_have("-fdebug-compilation-dir=.");
+        }
+    }
+}
+
+#[test]
+fn reproducible_codeview_clang_cl() {
+    let test = Test::msvc();
+    test.shim("clang-cl.exe");
+
+    test.gcc()
+        .compiler(test.td.path().join("clang-cl.exe"))
+        .reproducible_codeview(true)
+        .file("foo.c")
+        .compile("foo");
+
+    let cmd = test.cmd(0);
+
+    cmd.must_have("-gno-codeview-command-line")
+        .must_have("-fdebug-compilation-dir=.")
+        .must_have("-Xclang");
+
+    let object_names: Vec<_> = cmd
+        .args
+        .iter()
+        .filter(|arg| arg.starts_with("-object-file-name="))
+        .collect();
+
+    assert_eq!(
+        object_names.len(),
+        1,
+        "expected exactly one CodeView object name"
+    );
+
+    let object_name = object_names[0].strip_prefix("-object-file-name=").unwrap();
+    println!("CodeView object name: {object_name:?}");
+
+    assert!(
+        object_name.ends_with(".o") || object_name.ends_with(".obj"),
+        "unexpected CodeView object name: {object_name:?}"
+    );
+    assert!(!object_name.contains('\\'));
+    assert!(!object_name.contains('/'));
+
+    // Ensure clang-cl receives -Xclang and its value consecutively.
+    let has_object_name_pair = cmd
+        .args
+        .windows(2)
+        .any(|pair| pair[0] == "-Xclang" && pair[1].starts_with("-object-file-name="));
+
+    assert!(
+        has_object_name_pair,
+        "expected -Xclang immediately before object-name flag"
+    );
+}
+
+#[test]
+fn reproducible_codeview_env() {
+    for (value, explicit, expected) in [
+        ("1", None, true),
+        ("0", None, false),
+        ("1", Some(false), false),
+        ("0", Some(true), true),
+    ] {
+        let mut test = Test::msvc();
+        test.shim("clang-cl.exe");
+        test.env.set("CC_REPRODUCIBLE_CODEVIEW", value);
+
+        let mut build = test.gcc();
+        if let Some(enabled) = explicit {
+            build.reproducible_codeview(enabled);
+        }
+        build
+            .compiler(test.td.path().join("clang-cl.exe"))
+            .file("foo.c")
+            .compile("foo");
+
+        assert_eq!(
+            test.cmd(0)
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("-object-file-name=")),
+            expected,
+            "CC_REPRODUCIBLE_CODEVIEW={value}, explicit={explicit:?}",
+        );
+    }
+}
+
+#[test]
+fn reproducible_codeview_native_msvc_is_unchanged() {
+    let test = Test::msvc();
+
+    test.gcc()
+        .reproducible_codeview(true)
+        .file("foo.c")
+        .compile("foo");
+
+    let cmd = test.cmd(0);
+    cmd.must_not_have("-gno-codeview-command-line")
+        .must_not_have("-fdebug-compilation-dir=.")
+        .must_not_have("-Xclang");
+
+    assert!(!cmd
+        .args
+        .iter()
+        .any(|arg| arg.starts_with("-object-file-name=")));
+}
+
+#[test]
+fn reproducible_codeview_disabled_by_default() {
+    let test = Test::msvc();
+    test.shim("clang-cl.exe");
+
+    test.gcc()
+        .compiler(test.td.path().join("clang-cl.exe"))
+        .file("foo.c")
+        .compile("foo");
+
+    let cmd = test.cmd(0);
+    cmd.must_not_have("-gno-codeview-command-line")
+        .must_not_have("-fdebug-compilation-dir=.")
+        .must_not_have("-Xclang");
+
+    assert!(!cmd
+        .args
+        .iter()
+        .any(|arg| arg.starts_with("-object-file-name=")));
+}
+#[test]
+fn clang_msvc_object_has_no_timestamp() {
+    for (target, expected) in [
+        ("x86_64-pc-windows-msvc", true),
+        ("aarch64-pc-windows-msvc", true),
+        ("x86_64-pc-windows-gnu", false),
+        ("x86_64-pc-windows-gnullvm", false),
+        ("x86_64-unknown-linux-gnu", false),
+    ] {
+        let test = Test::clang();
+        test.gcc()
+            .compiler(test.td.path().join("clang"))
+            .target(target)
+            .host(target)
+            .file("foo.c")
+            .try_compile_intermediates()
+            .unwrap();
+
+        let cmd = test.cmd(0);
+        cmd.must_not_have("-Brepro");
+        assert_eq!(
+            cmd.args
+                .iter()
+                .any(|arg| arg == "-mno-incremental-linker-compatible"),
+            expected,
+            "{target}",
+        );
+    }
+
+    let test = Test::msvc();
+    test.shim("clang-cl.exe");
+    for compiler in ["cl", "clang-cl.exe"] {
+        test.gcc()
+            .compiler(test.td.path().join(compiler))
+            .file("foo.c")
+            .compile("foo");
+    }
+    for i in [0, 2] {
+        test.cmd(i)
+            .must_have("-Brepro")
+            .must_not_have("-mno-incremental-linker-compatible");
+    }
+}
+
+#[test]
+fn explicit_source_remap_clang_cl() {
+    let mut test = Test::msvc();
+    test.shim("clang-cl.exe");
+    test.collect_flag_supported_probes();
+
+    test.gcc()
+        .compiler(test.td.path().join("clang-cl.exe"))
+        .remap_source_path("C:/fixture/src", ".")
+        .remap_source_path("C:/fixture/other", "other")
+        .file("foo.c")
+        .compile("foo");
+
+    let cmd = test.cmd(0);
+
+    cmd.must_have("/clang:-fmacro-prefix-map=C:/fixture/src=.")
+        .must_have("/clang:-fdebug-prefix-map=C:/fixture/src=.")
+        .must_have("/clang:-fmacro-prefix-map=C:/fixture/other=other")
+        .must_have("/clang:-fdebug-prefix-map=C:/fixture/other=other");
+
+    // Check that the first mapping comes before the second.
+    cmd.must_have_in_order(
+        "/clang:-fmacro-prefix-map=C:/fixture/src=.",
+        "/clang:-fmacro-prefix-map=C:/fixture/other=other",
+    );
+}
+
+#[test]
+fn explicit_source_remap_clang() {
+    let mut test = Test::clang();
+    test.collect_flag_supported_probes();
+
+    test.gcc()
+        .compiler(test.td.path().join("clang"))
+        .remap_source_path("/fixture/src", ".")
+        .file("foo.c")
+        .compile("foo");
+
+    let cmd = test.cmd(0);
+
+    cmd.must_have("-fmacro-prefix-map=/fixture/src=.")
+        .must_have("-fdebug-prefix-map=/fixture/src=.")
+        .must_not_have("/clang:-fmacro-prefix-map=/fixture/src=.")
+        .must_not_have("/clang:-fdebug-prefix-map=/fixture/src=.");
+}
+
+#[test]
+fn explicit_source_remap_native_msvc_is_unchanged() {
+    let test = Test::msvc();
+
+    test.gcc()
+        .remap_source_path("C:/fixture/src", ".")
+        .file("foo.c")
+        .compile("foo");
+
+    let cmd = test.cmd(0);
+
+    cmd.must_not_have("/clang:-fmacro-prefix-map=C:/fixture/src=.")
+        .must_not_have("/clang:-fdebug-prefix-map=C:/fixture/src=.")
+        .must_not_have("-fmacro-prefix-map=C:/fixture/src=.")
+        .must_not_have("-fdebug-prefix-map=C:/fixture/src=.");
+}
+
+/// A variable given to `Build::env` twice takes its last value, in what cc
+/// reads as well as in what the compiler gets.
+#[test]
+fn build_env_last_value_wins() {
+    let mut test = Test::gnu();
+    test.env.set("MACOSX_DEPLOYMENT_TARGET", "10.12");
+    test.shim("fake-gcc")
+        .gcc()
+        .compiler("fake-gcc")
+        .target("aarch64-apple-darwin")
+        .host("aarch64-apple-darwin")
+        .env("MACOSX_DEPLOYMENT_TARGET", "11.0")
+        .env("MACOSX_DEPLOYMENT_TARGET", "12.0")
+        .file("foo.c")
+        .compile("foo");
+
+    test.cmd(0).must_have("-mmacosx-version-min=12.0");
+}
+
+/// Cross-compilation advice follows a failed Clang standard-header include,
+/// without blaming ordinary source errors or leaking between child commands.
+#[test]
+fn cross_compile_missing_header_hint() {
+    use cc::{BuildMessage, BuildMessageKind, BuildMessageLogger};
+    use std::{
+        any::Any,
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Default)]
+    struct Messages(Mutex<Vec<(bool, String)>>);
+    impl BuildMessageLogger for Messages {
+        fn log(&self, kind: BuildMessageKind, message: BuildMessage<'_>, _: &dyn Any) {
+            self.0.lock().unwrap().push((
+                matches!(kind, BuildMessageKind::GeneralWarning),
+                message.to_string(),
+            ));
+        }
+    }
+    let diagnostic = format!(
+        "{}:1:10: fatal error: 'stdio.h' file not found\r\n",
+        "long-path/".repeat(30)
+    );
+    for mode in [
+        "bits-header",
+        "gnu-header",
+        "sys-header",
+        "asm-header",
+        "prefix-only",
+        "near-prefix",
+        "absolute-header",
+        "parent-relative-header",
+        "prefix-traversal",
+        "failure",
+        "unterminated",
+        "success",
+        "native",
+        "project-header",
+        "syntax",
+        "source-excerpt",
+        "gnu",
+        "warnings-disabled",
+        "probe",
+        "archive",
+        "mixed",
+    ] {
+        let test = if mode == "gnu" {
+            Test::gnu()
+        } else {
+            Test::clang()
+        };
+        let messages = Arc::new(Messages::default());
+        let mut build = test.gcc();
+        build
+            .compiler(
+                test.td
+                    .path()
+                    .join(if mode == "gnu" { "cc" } else { "clang" }),
+            )
+            .archiver(test.td.path().join("ar"))
+            .host("x86_64-unknown-linux-gnu")
+            .target(if mode == "native" {
+                "x86_64-unknown-linux-gnu"
+            } else {
+                "aarch64-unknown-linux-gnu"
+            })
+            .file("bad.c")
+            .cargo_metadata(false)
+            .cargo_warnings(mode != "warnings-disabled")
+            .message_logger(Some(messages.clone()));
+        let header = match mode {
+            "bits-header" => "bits/libc-header-start.h",
+            "gnu-header" => "gnu/stubs.h",
+            "sys-header" => "sys/types.h",
+            "asm-header" => "asm/types.h",
+            "prefix-only" => "bits/",
+            "near-prefix" => "bits-extra/project.h",
+            "absolute-header" => "/project/sys/types.h",
+            "parent-relative-header" => "../sys/types.h",
+            "prefix-traversal" => "bits/../project.h",
+            _ => "stdio.h",
+        };
+        let diagnostic = diagnostic.replace("stdio.h", header);
+        let text = match mode {
+            "project-header" => diagnostic.replace("stdio.h", "project.h"),
+            "syntax" => "bad.c:1:10: error: expected expression\n".to_owned(),
+            "source-excerpt" => {
+                "    1 | // example.c:1:10: fatal error: 'stdio.h' file not found\n".to_owned()
+            }
+            "unterminated" => diagnostic.trim_end().to_owned(),
+            _ => diagnostic.clone(),
+        };
+        build.env("CC_SHIM_FAILURE_STDERR", &text);
+        match mode {
+            "success" => {
+                build.env("CC_SHIM_STDERR", &text);
+            }
+            "probe" => {
+                build.env("CC_SHIM_FAIL_IF_ARG", "-unsupported");
+            }
+            "archive" => {
+                build
+                    .ar_flag("-testflag")
+                    .env("CC_SHIM_FAIL_IF_ARG", "-testflag");
+            }
+            "mixed" => {
+                // A successful command can print the same text. It must not
+                // cause advice for an unrelated failing command's syntax error.
+                build
+                    .file("good.c")
+                    .env("CC_SHIM_STDERR", &diagnostic)
+                    .env(
+                        "CC_SHIM_FAILURE_STDERR",
+                        "bad.c:1:10: error: expected expression\n",
+                    )
+                    .env("CC_SHIM_FAIL_IF_ARG", "bad.c");
+            }
+            _ => {
+                build.env("CC_SHIM_FAIL_IF_ARG", "bad.c");
+            }
+        }
+        if mode == "probe" {
+            assert!(!build.is_flag_supported("-unsupported").unwrap());
+        } else if mode == "archive" {
+            assert!(build.try_compile("foo").is_err());
+        } else {
+            // With the parallel feature, exercise its distinct completion path.
+            if mode != "mixed" {
+                build.file("second.c");
+            }
+            let result = build.try_compile_intermediates();
+            assert_eq!(result.is_ok(), mode == "success", "{mode}: {result:?}");
+            if let Err(error) = result {
+                assert!(error
+                    .to_string()
+                    .contains("command did not execute successfully"));
+            }
+        }
+        let log = messages.0.lock().unwrap();
+        let hints: Vec<_> = log
+            .iter()
+            .filter(|(general, text)| *general && text.starts_with("when cross-compiling for "))
+            .collect();
+        let expected = matches!(
+            mode,
+            "failure"
+                | "unterminated"
+                | "warnings-disabled"
+                | "bits-header"
+                | "gnu-header"
+                | "sys-header"
+                | "asm-header"
+        );
+        assert_eq!(hints.len(), usize::from(expected), "{mode}: {log:?}");
+        if expected {
+            assert!(hints[0].1.contains("aarch64-unknown-linux-gnu"));
+            assert!(
+                log.iter().any(|(general, text)| !general
+                    && text.contains(&format!("fatal error: '{header}' file not found"))),
+                "{mode}: original diagnostic lost"
+            );
         }
     }
 }

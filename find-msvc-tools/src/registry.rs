@@ -39,6 +39,7 @@ enum Repr {
 pub struct Iter<'a> {
     idx: RangeFrom<DWORD>,
     key: &'a RegistryKey,
+    done: bool,
 }
 
 unsafe impl Sync for Repr {}
@@ -63,7 +64,7 @@ impl RegistryKey {
                 self.raw(),
                 key.as_ptr(),
                 0,
-                (KEY_READ | KEY_WOW64_32KEY).try_into().unwrap(),
+                (KEY_READ | KEY_WOW64_32KEY) as _,
                 &mut ret,
             )
         };
@@ -78,6 +79,7 @@ impl RegistryKey {
         Iter {
             idx: 0..,
             key: self,
+            done: false,
         }
     }
 
@@ -165,7 +167,11 @@ impl<'a> Iterator for Iter<'a> {
     type Item = io::Result<OsString>;
 
     fn next(&mut self) -> Option<io::Result<OsString>> {
-        self.idx.next().and_then(|i| unsafe {
+        if self.done {
+            return None;
+        }
+        let i = self.idx.next()?;
+        unsafe {
             let mut v = Vec::with_capacity(256);
             let mut len = v.capacity() as DWORD;
             let ret = RegEnumKeyExW(
@@ -179,13 +185,30 @@ impl<'a> Iterator for Iter<'a> {
                 null_mut(),
             );
             if ret == ERROR_NO_MORE_ITEMS {
+                self.done = true;
                 None
             } else if ret != ERROR_SUCCESS {
+                self.done = true;
                 Some(Err(io::Error::from_raw_os_error(ret as i32)))
             } else {
                 v.set_len(len as usize);
                 Some(Ok(OsString::from_wide(&v)))
             }
-        })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iter_stops_after_registry_error() {
+        // A null HKEY causes RegEnumKeyExW to fail with ERROR_INVALID_HANDLE.
+        // Prevent Drop from calling RegCloseKey on the null handle.
+        let key = std::mem::ManuallyDrop::new(RegistryKey(Repr::Owned(OwnedKey(null_mut()))));
+        let mut iter = key.iter();
+        assert!(iter.next().expect("first call yields error").is_err());
+        assert!(iter.next().is_none(), "iterator must stop after error");
     }
 }

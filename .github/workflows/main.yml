@@ -21,6 +21,12 @@ jobs:
   test:
     name: Test
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        # PowerShell, the default on Windows, ends a step with the exit code of
+        # its last command. Make it stop at the first command that fails, as
+        # `bash -e` does on the other runners.
+        shell: "${{ startsWith(matrix.os, 'windows') && 'pwsh -Command $ErrorActionPreference=''stop''; $PSNativeCommandUseErrorActionPreference=$true; & ''{0}''' || 'bash -e {0}' }}"
     strategy:
       matrix:
         build:
@@ -29,6 +35,7 @@ jobs:
             beta,
             nightly,
             linux32,
+            cross-android-aarch64,
             aarch64-macos,
             x86_64-macos,
             aarch64-ios,
@@ -44,6 +51,11 @@ jobs:
           ]
         cargo_flags: ['', '--release', '--features parallel,compile-commands']
         include:
+          - build: cross-android-aarch64
+            os: ubuntu-latest
+            rust: stable
+            target: aarch64-linux-android
+            no_run: true
           - build: stable
             os: ubuntu-latest
             rust: stable
@@ -157,16 +169,32 @@ jobs:
             target: x86_64-pc-windows-msvc
             CC: clang-cl
             CXX: clang-cl
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
+      MATRIX_CARGO_FLAGS: ${{ matrix.cargo_flags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           target: ${{ matrix.target }}
           toolchain: ${{ matrix.rust }}
+      - name: Configure Android cross-compilation
+        if: matrix.build == 'cross-android-aarch64'
+        shell: bash
+        run: |
+          toolchain="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for tool in aarch64-linux-android21-clang aarch64-linux-android21-clang++ llvm-ar; do
+            test -x "$toolchain/$tool"
+          done
+          "$toolchain/aarch64-linux-android21-clang" --version
+          echo "CC_aarch64_linux_android=$toolchain/aarch64-linux-android21-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$toolchain/aarch64-linux-android21-clang++" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$toolchain/llvm-ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$toolchain/aarch64-linux-android21-clang" >> "$GITHUB_ENV"
       - name: Install g++-multilib
         run: |
           set -e
@@ -189,7 +217,7 @@ jobs:
           CXX: ${{ matrix.CXX }}
       - name: Install 32-bit MinGW toolchain
         id: msys2
-        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
           msystem: MINGW32
           update: false
@@ -200,7 +228,7 @@ jobs:
         if: matrix.build == 'mingw32'
         shell: pwsh
         run: |
-          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          $msysRoot = "${env:STEPS_MSYS2_OUTPUTS_MSYS2_LOCATION}"
           $binDir = Join-Path $msysRoot "mingw32\bin"
           $gcc32 = Join-Path $binDir "gcc.exe"
           if (-not $gcc32) {
@@ -215,6 +243,8 @@ jobs:
           # Set the target-specific linker and C compiler variables
           echo "CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER=$gcc32" >> $env:GITHUB_ENV
           echo "CC_i686_pc_windows_gnu=$gcc32" >> $env:GITHUB_ENV
+        env:
+          STEPS_MSYS2_OUTPUTS_MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
       - name: Install llvm tools (for llvm-ar)
         if: startsWith(matrix.build, 'cross-macos') || startsWith(matrix.build, 'cross-ios')
         run: sudo apt-get install llvm
@@ -234,40 +264,53 @@ jobs:
           echo "SDKROOT=$(pwd)/iPhoneOS18.1.sdk" >> $GITHUB_ENV
       - name: Set up Apple cross-compilation
         if: startsWith(matrix.build, 'cross-macos') || startsWith(matrix.build, 'cross-ios')
+        shell: bash
         run: |
           # Test with clang/llvm for now, has better cross-compilation support (GCC requires downloading a different toolchain)
           echo "CC=clang" >> $GITHUB_ENV
           echo "CXX=clang++" >> $GITHUB_ENV
           echo "AR=llvm-ar" >> $GITHUB_ENV
           # Link with rust-lld
-          UPPERCASE_TARGET_NAME=$(echo "${{ matrix.target }}" | tr '[:lower:]-' '[:upper:]_')
+          UPPERCASE_TARGET_NAME=$(echo "${MATRIX_TARGET}" | tr '[:lower:]-' '[:upper:]_')
           echo "CARGO_TARGET_${UPPERCASE_TARGET_NAME}_LINKER=rust-lld" >> $GITHUB_ENV
       - name: setup dev environment
+        id: msvc-dev-cmd
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         if: startsWith(matrix.build, 'windows-clang')
 
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+      # See: https://github.com/ilammy/msvc-dev-cmd#name-conflicts-with-shell-bash
+      - name: Remove `/usr/bin/link`
+        if: steps.msvc-dev-cmd.outcome == 'success'
+        shell: bash
+        run: rm -rf /usr/bin/link
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         if: ${{ ! matrix.no_run }}
         with:
           tool: cargo-nextest
 
       - run: cargo update
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build and run binaries and tests
+        shell: bash
         run: |
-          cargo build --bins --tests --target ${{ matrix.target }} ${{ matrix.cargo_flags }}
+          cargo build --bins --tests --workspace --exclude cc-bench --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
       - name: Compile all test targets but not run
+        shell: bash
         if: matrix.no_run
         run: |
-          cargo test --no-run --workspace --all-targets --target ${{ matrix.target }} ${{ matrix.cargo_flags }}
+          cargo test --no-run --workspace --exclude cc-bench --all-targets --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
       - name: Compile and Run tests
+        shell: bash
         if: ${{ ! matrix.no_run }}
-        run: |
-          cargo nextest run --workspace --target ${{ matrix.target }} ${{ matrix.cargo_flags }}
-          cargo test --doc --workspace --target ${{ matrix.target }} ${{ matrix.cargo_flags }}
+        run: cargo nextest run --workspace --exclude cc-bench --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
+      - name: Run doc tests
+        shell: bash
+        if: ${{ ! matrix.no_run }}
+        run: cargo test --doc --workspace --exclude cc-bench --target ${MATRIX_TARGET} ${MATRIX_CARGO_FLAGS}
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
-        uses: ./.github/actions/check-clean-git-working-tree
+        uses: $/.github/actions/check-clean-git-working-tree
 
   test-linker-plugin-lto:
      name: Test linker-plugin-lto
@@ -278,24 +321,24 @@ jobs:
            persist-credentials: false
 
        - name: Install Rust
-         uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
          with:
            cache: false
            toolchain: stable
 
-       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
          with:
            tool: cargo-nextest
 
        - run: cargo update
-       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
        - run: |
            cargo nextest run --workspace --release
          env:
            RUSTFLAGS: -C linker-plugin-lto
        # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
        - name: check clean Git workting tree
-         uses: ./.github/actions/check-clean-git-working-tree
+         uses: $/.github/actions/check-clean-git-working-tree
 
   # This is separate from the matrix above because there is no prebuilt rust-std component for these targets.
   check-build-std:
@@ -321,25 +364,27 @@ jobs:
           # - armv7k-apple-watchos
           - aarch64-apple-visionos
           - aarch64-apple-visionos-sim
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           components: rust-src
           toolchain: nightly
           build-warnings: ""
       - run: cargo update
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo test -Z build-std=std --no-run --workspace --target ${{ matrix.target }}
-      - run: cargo test -Z build-std=std --no-run --workspace --target ${{ matrix.target }} --release
-      - run: cargo test -Z build-std=std --no-run --workspace --target ${{ matrix.target }} --features parallel,compile-commands
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test -Z build-std=std --no-run --workspace --exclude cc-bench --target ${MATRIX_TARGET}
+      - run: cargo test -Z build-std=std --no-run --workspace --exclude cc-bench --target ${MATRIX_TARGET} --release
+      - run: cargo test -Z build-std=std --no-run --workspace --exclude cc-bench --target ${MATRIX_TARGET} --features parallel,compile-commands
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
-        uses: ./.github/actions/check-clean-git-working-tree
+        uses: $/.github/actions/check-clean-git-working-tree
 
   check-wasm:
     name: Test wasm
@@ -347,24 +392,26 @@ jobs:
     strategy:
       matrix:
         target: [wasm32-unknown-unknown]
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           target: ${{ matrix.target }}
           toolchain: stable
       - run: cargo update
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo test --no-run --target ${{ matrix.target }}
-      - run: cargo test --no-run --target ${{ matrix.target }} --release
-      - run: cargo test --no-run --target ${{ matrix.target }} --features parallel,compile-commands
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --no-run --target ${MATRIX_TARGET}
+      - run: cargo test --no-run --target ${MATRIX_TARGET} --release
+      - run: cargo test --no-run --target ${MATRIX_TARGET} --features parallel,compile-commands
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
-        uses: ./.github/actions/check-clean-git-working-tree
+        uses: $/.github/actions/check-clean-git-working-tree
 
   # This is separate from the matrix above because there is no prebuilt
   # rust-std component for this target (tier 3), and no C toolchain for it is
@@ -375,23 +422,25 @@ jobs:
     strategy:
       matrix:
         target: [x86_64-unknown-motor]
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           components: rust-src
           toolchain: nightly
       - run: cargo update
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo check -Z build-std=std,panic_abort -p cc --target ${{ matrix.target }}
-      - run: cargo check -Z build-std=std,panic_abort -p cc --target ${{ matrix.target }} --release
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check -Z build-std=std,panic_abort -p cc --target ${MATRIX_TARGET}
+      - run: cargo check -Z build-std=std,panic_abort -p cc --target ${MATRIX_TARGET} --release
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
-        uses: ./.github/actions/check-clean-git-working-tree
+        uses: $/.github/actions/check-clean-git-working-tree
 
   test-wasi:
     name: Test wasm32-wasi* targets
@@ -402,13 +451,15 @@ jobs:
         - wasm32-wasip1
         - wasm32-wasip2
         - wasm32-wasip1-threads
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           target: ${{ matrix.target }}
@@ -437,17 +488,17 @@ jobs:
           echo "WASI_SDK_PATH=$WASI_SDK_PATH" >> "$GITHUB_ENV"
 
       - run: cargo update
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           env-vars: "WASI_TOOLCHAIN_VERSION"
           cache-all-crates: "true"
 
       - name: Run tests
-        run: cargo +nightly build -p wasi-test --target ${{ matrix.target }}
+        run: cargo +nightly build -p wasi-test --target ${MATRIX_TARGET}
 
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
-        uses: ./.github/actions/check-clean-git-working-tree
+        uses: $/.github/actions/check-clean-git-working-tree
 
   cuda:
     name: Test CUDA support
@@ -456,24 +507,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install cuda-minimal-build-11-8
+      - name: Install cuda-minimal-build-13-4
         working-directory: ${{ runner.temp }}
         shell: bash
-        run: |    
-          # Fetch the keyring matching Ubuntu 24.04
-          wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+        run: |
+          # Use NVIDIA's repo for the runner's Ubuntu release (e.g. ubuntu2604),
+          # so the job keeps working when `ubuntu-latest` moves.
+          distro="ubuntu$(. /etc/os-release && echo "${VERSION_ID//./}")"
+          wget "https://developer.download.nvidia.com/compute/cuda/repos/${distro}/x86_64/cuda-keyring_1.1-1_all.deb"
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
           sudo apt-get update
 
-          # Install modern CUDA minimal build (native GCC 13 support)
-          sudo apt-get -y install cuda-minimal-build-12-6
+          # nvcc rejects host compilers newer than it knows. CUDA 13.4 accepts
+          # GCC <= 16 and Clang <= 22, which covers the runner's default gcc and
+          # clang++ (Ubuntu 26.04: GCC 15, Clang 21); CUDA 12.6 stops at GCC 13
+          # and Clang 18.
+          sudo apt-get -y install cuda-minimal-build-13-4
 
           echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
       - run: cargo update
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-nextest
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test 'cudart' feature
         shell: bash
         run: |
@@ -481,7 +537,7 @@ jobs:
           CXX=clang++ cargo nextest run --manifest-path dev-tools/cc-test/Cargo.toml --features test_cuda
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
-        uses: ./.github/actions/check-clean-git-working-tree
+        uses: $/.github/actions/check-clean-git-working-tree
 
   # Run C code that cc instruments for the sanitizer from `CARGO_CFG_SANITIZE`,
   # in each configuration where cc passes the sanitizer on.
@@ -512,12 +568,13 @@ jobs:
     env:
       CC: ${{ matrix.CC }}
       RUSTFLAGS: ${{ matrix.RUSTFLAGS }}
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           target: ${{ matrix.target }}
@@ -533,14 +590,14 @@ jobs:
         shell: bash
         run: rm /usr/bin/link.exe
       - run: cargo update
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run without errors
         shell: bash
-        run: cargo run -p sanitizer-test --target ${{ matrix.target }}
+        run: cargo run -p sanitizer-test --target ${MATRIX_TARGET}
       - name: Check that the sanitizer reports the error in the C code
         shell: bash
         run: |
-          if cargo run -p sanitizer-test --target ${{ matrix.target }} -- overflow 2> "$RUNNER_TEMP/stderr.txt"; then
+          if cargo run -p sanitizer-test --target ${MATRIX_TARGET} -- overflow 2> "$RUNNER_TEMP/stderr.txt"; then
             cat "$RUNNER_TEMP/stderr.txt"
             echo "the out of bounds read in the C code was not reported"
             exit 1
@@ -549,7 +606,7 @@ jobs:
           grep -q "AddressSanitizer: heap-buffer-overflow" "$RUNNER_TEMP/stderr.txt"
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
-        uses: ./.github/actions/check-clean-git-working-tree
+        uses: $/.github/actions/check-clean-git-working-tree
 
   msrv:
     name: MSRV
@@ -571,14 +628,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Get msrv
-        uses: ./.github/actions/get-msrv
+        id: get-msrv
+        uses: $/.github/actions/get-msrv
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           target: ${{ env.TARGETS }}
-          toolchain: ${{ env.MSRV }}
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+          toolchain: ${{ steps.get-msrv.outputs.MSRV }}
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: |
             cargo-hack
@@ -586,7 +644,7 @@ jobs:
           fallback: none
       # Cache the crates.io registry because older Cargo versions do not support the sparse registry protocol.
       # TODO: Consider whether this is necessary once the MSRV is >= 1.68.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           cargo minimal-versions check \
             --workspace \
@@ -606,21 +664,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           components: clippy
           toolchain: stable
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: |
             cargo-hack
           fallback: none
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo hack clippy --no-deps --workspace --all-targets --feature-powerset --ignore-private -- -D warnings
       # check that there are no uncommitted changes to prevent bugs like https://github.com/rust-lang/cc-rs/issues/1411
       - name: check clean Git workting tree
-        uses: ./.github/actions/check-clean-git-working-tree
+        uses: $/.github/actions/check-clean-git-working-tree
 
   check-format:
     name: Check formatting
@@ -630,13 +688,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           components: rustfmt
           toolchain: stable
-      - uses: tombi-toml/setup-tombi@be97456589cb1f9c6c8a419bd7fe825b40a9df50 # v1.8.5
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: tombi-toml/setup-tombi@8b065414db3c89093b6300c6910167ffe30cd621 # v1.12.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check Rust formatting
         run: cargo fmt -- --check
       - name: Check TOML formatting
@@ -650,9 +708,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Check semver
-        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2.9
+        uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
           release-type: minor
+
+  check-windows-sys-bindings:
+    uses: $/.github/workflows/regenerate-windows-sys.yml
+    # A called workflow's jobs may not ask for more permissions than the
+    # caller grants, even when skipped. In check-only mode nothing is pushed
+    # and credentials are not persisted; PRs from forks get a read-only
+    # token regardless.
+    permissions:
+      contents: write # Declared by the called job (`git push`); unused in check-only mode.
+      pull-requests: write # Declared by the called job (`gh pr create`); unused in check-only mode.
+    with:
+      check-only: true
 
   # Dummy job to have a stable name for the "all tests pass" requirement
   tests-pass:
@@ -669,6 +739,7 @@ jobs:
       - clippy
       - check-format
       - semver-checks
+      - check-windows-sys-bindings
     if: always() # always run even if dependencies fail
     runs-on: ubuntu-latest
     steps:

@@ -67,15 +67,16 @@ impl EnvsSnapshot {
 /// Variables a developer's or CI's environment may set that change what the
 /// tests see: cc prefers `CC`, `CXX`, `AR` and `CC_MASM_ASM` to the shims,
 /// `CC_PREFER_CLANG_CL_OVER_MSVC` changes which compiler cc looks for on MSVC
-/// targets, and some tests check that a flag is *not* passed, which `CFLAGS` or
-/// `CXXFLAGS` could add.
-const CLEARED_VARS: [&str; 7] = [
+/// targets, and some tests check that a flag is *not* passed, which `CFLAGS`,
+/// `CPPFLAGS` or `CXXFLAGS` could add.
+const CLEARED_VARS: [&str; 8] = [
     "CC",
     "CXX",
     "AR",
     "CC_MASM_ASM",
     "CC_PREFER_CLANG_CL_OVER_MSVC",
     "CFLAGS",
+    "CPPFLAGS",
     "CXXFLAGS",
 ];
 
@@ -216,15 +217,22 @@ impl Test {
         }
     }
 
-    fn build(&self) -> cc::Build {
-        let mut cfg = cc::Build::new();
-        let target = if self.msvc || self.msvc_autodetect {
+    /// The target and host the builds of this test are made for. `TARGET` in
+    /// [`Test::env`] is left unset, so to cc they are not Cargo's target unless
+    /// a test sets it.
+    pub fn target(&self) -> &'static str {
+        if self.msvc || self.msvc_autodetect {
             "x86_64-pc-windows-msvc"
         } else if cfg!(target_os = "macos") {
             "x86_64-apple-darwin"
         } else {
             "x86_64-unknown-linux-gnu"
-        };
+        }
+    }
+
+    fn build(&self) -> cc::Build {
+        let mut cfg = cc::Build::new();
+        let target = self.target();
 
         cfg.target(target)
             .host(target)
@@ -324,6 +332,22 @@ impl Test {
     /// [`Test::collect_family_detection_probes`].
     pub fn get_family_detection_probes(&self, i: usize) -> Execution {
         self.execution(self.probe_slot(FAMILY_DETECTION_PROBES, i))
+    }
+
+    /// Checks that every family detection probe recorded after
+    /// [`Test::collect_family_detection_probes`] ran a program with the file
+    /// stem `stem`, and that a slot was left, so no probe went unrecorded.
+    /// Returns how many probes ran.
+    #[track_caller]
+    pub fn family_detection_probes_must_run(&self, stem: &str) -> usize {
+        for i in 0..PROBE_SLOTS {
+            let path = self.probe_slot(FAMILY_DETECTION_PROBES, i);
+            if !path.exists() {
+                return i;
+            }
+            self.execution(path).must_run(stem);
+        }
+        panic!("every family detection probe slot was taken, so a probe may have gone unrecorded");
     }
 
     /// Read back the `i`-th flag support probe recorded after

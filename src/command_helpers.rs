@@ -32,6 +32,7 @@ pub(crate) struct CargoOutput {
     /// Whether the command only detects something, so cc recovers when it
     /// fails. Passed to the logger with a failed command.
     is_detection_cmd: bool,
+    pub(crate) cross_compile_target: Option<Arc<str>>,
     checked_dbg_var: Arc<AtomicBool>,
 }
 
@@ -59,6 +60,7 @@ impl CargoOutput {
             },
             logger: None,
             is_detection_cmd: false,
+            cross_compile_target: None,
             checked_dbg_var: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -183,6 +185,7 @@ pub(crate) struct StderrForwarder {
     bytes_available_failed: bool,
     /// number of bytes buffered in inner
     bytes_buffered: usize,
+    missing_target_header: bool,
 }
 
 const MIN_BUFFER_CAPACITY: usize = 100;
@@ -196,10 +199,22 @@ impl StderrForwarder {
                 .map(|stderr| (stderr, Vec::with_capacity(MIN_BUFFER_CAPACITY))),
             cargo_output: cargo_output.clone(),
             bytes_buffered: 0,
+            missing_target_header: false,
             #[cfg(feature = "parallel")]
             is_non_blocking: false,
             #[cfg(feature = "parallel")]
             bytes_available_failed: false,
+        }
+    }
+
+    /// Suggest checking target headers only after a real compilation fails.
+    pub(crate) fn print_failure_hint(&self) {
+        if self.missing_target_header {
+            if let Some(target) = &self.cargo_output.cross_compile_target {
+                self.cargo_output.print_warning(&format_args!(
+                    "when cross-compiling for {target}, check that the target C library headers are available and that the compiler's sysroot and include paths point to them; selecting a target does not supply its headers"
+                ));
+            }
         }
     }
 
@@ -236,6 +251,9 @@ impl StderrForwarder {
                         // On Windows, if we get an error then the pipe is broken, so flush
                         // the buffer and bail.
                         if self.bytes_buffered > 0 {
+                            self.missing_target_header |=
+                                self.cargo_output.cross_compile_target.is_some()
+                                    && missing_target_header(&buffer[..self.bytes_buffered]);
                             self.cargo_output
                                 .forward_stderr_line(&buffer[..self.bytes_buffered], cmd);
                         }
@@ -277,6 +295,9 @@ impl StderrForwarder {
                         // Only forward complete lines, leave the rest in the buffer.
                         if let Some((b'\n', line)) = line.split_last() {
                             consumed += line.len() + 1;
+                            self.missing_target_header |=
+                                self.cargo_output.cross_compile_target.is_some()
+                                    && missing_target_header(line);
                             self.cargo_output.forward_stderr_line(line, cmd);
                         }
                     }
@@ -289,6 +310,9 @@ impl StderrForwarder {
                 res => {
                     // End of stream: flush remaining data and bail.
                     if self.bytes_buffered > 0 {
+                        self.missing_target_header |=
+                            self.cargo_output.cross_compile_target.is_some()
+                                && missing_target_header(&buffer[..self.bytes_buffered]);
                         self.cargo_output
                             .forward_stderr_line(&buffer[..self.bytes_buffered], cmd);
                     }
@@ -329,12 +353,54 @@ impl StderrForwarder {
     }
 }
 
+// Recognize Clang diagnostics for standard headers, not source excerpts or
+// arbitrary missing project headers. Other compiler formats need their own evidence.
+fn missing_target_header(line: &[u8]) -> bool {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let Ok(line) = std::str::from_utf8(line) else {
+        return false;
+    };
+    // Clang prints source excerpts as `    1 | source text`. A comment in
+    // that source can itself contain a diagnostic-looking location.
+    if let Some((prefix, _)) = line.split_once('|') {
+        let prefix = prefix.trim();
+        if !prefix.is_empty() && prefix.bytes().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    let Some((location, header)) = line.rsplit_once(": fatal error: '") else {
+        return false;
+    };
+    let Some(header) = header.strip_suffix("' file not found") else {
+        return false;
+    };
+    let is_system_header = header == "stdio.h"
+        || ["bits/", "gnu/", "sys/", "asm/"].iter().any(|prefix| {
+            header.strip_prefix(prefix).map_or(false, |rest| {
+                !rest.is_empty() && rest.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            })
+        });
+    if !is_system_header {
+        return false;
+    }
+    let mut parts = location.rsplitn(3, ':');
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    matches!((parts.next(), parts.next(), parts.next()),
+        (Some(column), Some(line), Some(file))
+            if is_number(column) && is_number(line) && !file.is_empty())
+}
+
 fn write_warning(line: &[u8]) {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
-    stdout.write_all(b"cargo:warning=").unwrap();
-    stdout.write_all(line).unwrap();
-    stdout.write_all(b"\n").unwrap();
+    write_warning_to(&mut stdout, line);
+}
+
+fn write_warning_to(mut stdout: impl Write, line: &[u8]) {
+    let line = String::from_utf8_lossy(line);
+    let _ = stdout.write_all(b"cargo:warning=");
+    let _ = stdout.write_all(line.as_bytes());
+    let _ = stdout.write_all(b"\n");
 }
 
 fn wait_on_child(
@@ -342,7 +408,8 @@ fn wait_on_child(
     child: &mut Child,
     cargo_output: &CargoOutput,
 ) -> Result<(), Error> {
-    StderrForwarder::new(child, cargo_output).forward_all(cmd);
+    let mut stderr_forwarder = StderrForwarder::new(child, cargo_output);
+    stderr_forwarder.forward_all(cmd);
 
     let status = match child.wait() {
         Ok(s) => s,
@@ -362,6 +429,7 @@ fn wait_on_child(
     if status.success() {
         Ok(())
     } else {
+        stderr_forwarder.print_failure_hint();
         Err(cargo_output.command_failed(cmd, status))
     }
 }
@@ -376,6 +444,10 @@ pub(crate) fn objects_from_files(
     source_root: Option<&Path>,
 ) -> Result<Vec<Object>, Error> {
     let mut objects = Vec::with_capacity(files.len());
+    // Every object goes directly into `dst`.
+    if !files.is_empty() {
+        fs::create_dir_all(dst)?;
+    }
     for file in files {
         let basename = file
             .file_name()
@@ -386,15 +458,13 @@ pub(crate) fn objects_from_files(
                 )
             })?
             .to_string_lossy();
-        let dirname = file
-            .parent()
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::InvalidArgument,
-                    "No parent for object file path!",
-                )
-            })?
-            .to_string_lossy();
+        let parent = file.parent().ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidArgument,
+                "No parent for object file path!",
+            )
+        })?;
+        let dirname = parent.to_string_lossy();
 
         // Hash the dirname. This should prevent conflicts if we have multiple
         // object files with the same filename in different subfolders.
@@ -402,18 +472,22 @@ pub(crate) fn objects_from_files(
 
         // Make the dirname relative (if possible) to avoid full system paths influencing the sha
         // and making the output system-dependent.
-        // Strips `root` from the start of `dirname`, if it is one.
-        let strip = |root: &str| {
+        // Strips `root` from the start of `dirname`, if `root` is the source's
+        // directory or one of its parents. `Path::starts_with` compares whole
+        // components, so OUT_DIR=/t/out doesn't take in /t/out2. What is hashed
+        // is still the rest of the string, so a source under `root` keeps the
+        // object name it had.
+        let strip = |root: &OsStr| {
+            if !parent.starts_with(root) {
+                return None;
+            }
             dirname
-                .strip_prefix(root)
+                .strip_prefix(&*root.to_string_lossy())
                 .map(|rel| Cow::Owned(rel.to_owned()))
         };
         // Sources generated by a build script live under OUT_DIR, which is not under
         // CARGO_MANIFEST_DIR when the target dir is elsewhere, so OUT_DIR is tried first.
-        let strip_env_root = |var: &str| {
-            vars.get(OsStr::new(var))
-                .and_then(|root| strip(&root.to_string_lossy()))
-        };
+        let strip_env_root = |var: &str| vars.get(OsStr::new(var)).and_then(|root| strip(root));
         let (origin, dirname) = if let Some(rel) = strip_env_root("OUT_DIR") {
             ("out_dir", rel)
         } else if let Some(rel) = strip_env_root("CARGO_MANIFEST_DIR") {
@@ -435,16 +509,6 @@ pub(crate) fn objects_from_files(
         let obj = dst
             .join(format!("{:016x}-{}", hasher.finish(), basename))
             .with_extension("o");
-
-        match obj.parent() {
-            Some(s) => fs::create_dir_all(s)?,
-            None => {
-                return Err(Error::new(
-                    ErrorKind::InvalidArgument,
-                    "dst is an invalid path with no parent",
-                ));
-            }
-        };
 
         objects.push(Object::new(file.to_path_buf(), obj));
     }
@@ -767,6 +831,19 @@ mod tests {
         let warnings: Vec<_> = stderr_warnings(stderr, None).collect();
         assert_eq!(warnings, [&b"expando.c"[..], &b"second"[..]]);
     }
+
+    #[test]
+    fn warning_output_is_valid_utf8_for_cargo() {
+        let mut output = Vec::new();
+        write_warning_to(
+            &mut output,
+            b"error C2027: utilisation du type non d\xE9fini",
+        );
+        assert_eq!(
+            output,
+            b"cargo:warning=error C2027: utilisation du type non d\xEF\xBF\xBDfini\n"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -855,6 +932,28 @@ mod source_root_regression_tests {
         let without_root = object_name(&file, &vars, None, &base);
         assert_eq!(with_root, without_root);
     }
+
+    #[test]
+    fn out_dir_and_manifest_dir_do_not_match_a_sibling_with_the_same_string_prefix() {
+        let base = std::env::temp_dir().join("cc-rs-source-root-regression");
+        let vars = EnvSnapshot::from_pairs(&[
+            ("OUT_DIR", base.join("out").to_str().unwrap()),
+            ("CARGO_MANIFEST_DIR", base.join("pkg").to_str().unwrap()),
+        ]);
+        let no_vars = EnvSnapshot::from_pairs(&[]);
+        for sibling in [
+            base.join("out2").join("a.c"),
+            base.join("pkg-other").join("a.c"),
+        ] {
+            assert_eq!(
+                object_name(&sibling, &vars, None, &base),
+                object_name(&sibling, &no_vars, None, &base),
+                "{} was taken to be under OUT_DIR or CARGO_MANIFEST_DIR",
+                sibling.display(),
+            );
+        }
+    }
+
     #[test]
     fn out_dir_and_manifest_dir_names_do_not_collide() {
         let base = std::env::temp_dir().join("cc-rs-source-root-regression");

@@ -156,7 +156,24 @@ fn main() -> ExitCode {
     // Allow tests to make the shim fail when a specific arg is present.
     if let Ok(fail_arg) = env::var("CC_SHIM_FAIL_IF_ARG") {
         if args.iter().any(|a| a.as_str() == fail_arg) {
-            eprintln!("{program}: simulated failure for arg '{fail_arg}'");
+            if let Ok(message) = env::var("CC_SHIM_FAILURE_STDERR") {
+                eprint!("{message}");
+            } else {
+                eprintln!("{program}: simulated failure for arg '{fail_arg}'");
+            }
+            return ExitCode::FAILURE;
+        }
+    }
+
+    // Allow tests to make the shim reject a host compiler flag that is not
+    // passed after `-Xcompiler`, as nvcc rejects options it doesn't know.
+    if let Ok(host_arg) = env::var("CC_SHIM_FAIL_IF_ARG_WITHOUT_XCOMPILER") {
+        if args
+            .iter()
+            .enumerate()
+            .any(|(i, a)| *a == host_arg && (i == 0 || args[i - 1] != "-Xcompiler"))
+        {
+            eprintln!("{program}: simulated failure for arg '{host_arg}' without -Xcompiler");
             return ExitCode::FAILURE;
         }
     }

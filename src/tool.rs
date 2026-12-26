@@ -3,7 +3,7 @@ use crate::{
     command_helpers::{run_output, spawn_and_wait_for_output, CargoOutput, CommandExt},
     run,
     tempfile::NamedTempfile,
-    utilities::{HashRecorder, IgnoreAsciiCase, OnceLock, VecMap},
+    utilities::{HashRecorder, IgnoreAsciiCase, OnceLock, RwLockExt, VecMap},
     Error, ErrorKind, OutputKind,
 };
 use std::{
@@ -85,12 +85,16 @@ fn probe_source_file(
         )
         .into(),
     })?;
-    let mut tmp_file = tmp.take_file().unwrap();
+    let mut tmp_file = tmp.take_file().ok_or_else(|| {
+        Error::new(
+            ErrorKind::IOError,
+            format!("temporary file for {name} was already taken"),
+        )
+    })?;
     tmp_file.write_all(contents)?;
     // Close the file handle *now*, otherwise the compiler may fail to open it on Windows
     // (#1082). The file stays on disk and its path remains valid until `tmp` is dropped.
     tmp_file.flush()?;
-    tmp_file.sync_data()?;
     drop(tmp_file);
     Ok(tmp)
 }
@@ -140,7 +144,6 @@ pub struct Tool {
     pub(crate) inherited_env: EnvSnapshot,
     pub(crate) family: ToolFamily,
     pub(crate) cuda: bool,
-    pub(crate) removed_args: Vec<OsString>,
     pub(crate) has_internal_target_arg: bool,
 }
 
@@ -173,29 +176,9 @@ impl Tool {
         cargo_output: &CargoOutput,
         out_dir: Option<&Path>,
     ) -> Self {
-        Self::with_features(
+        Self::with_args(
             path,
             vec![],
-            false,
-            env,
-            cached_compiler_family,
-            cargo_output,
-            out_dir,
-        )
-    }
-
-    pub(crate) fn with_args(
-        path: PathBuf,
-        args: Vec<String>,
-        env: &BuildEnv,
-        cached_compiler_family: &RwLock<CompilerFamilyLookupCache>,
-        cargo_output: &CargoOutput,
-        out_dir: Option<&Path>,
-    ) -> Self {
-        Self::with_features(
-            path,
-            args,
-            false,
             env,
             cached_compiler_family,
             cargo_output,
@@ -219,15 +202,13 @@ impl Tool {
             inherited_env,
             family,
             cuda: false,
-            removed_args: Vec::new(),
             has_internal_target_arg: false,
         }
     }
 
-    pub(crate) fn with_features(
+    pub(crate) fn with_args(
         path: PathBuf,
         args: Vec<String>,
-        cuda: bool,
         env: &BuildEnv,
         cached_compiler_family: &RwLock<CompilerFamilyLookupCache>,
         cargo_output: &CargoOutput,
@@ -260,27 +241,35 @@ impl Tool {
         ) -> Result<ToolFamily, Error> {
             cargo_output.print_debug(&stdout);
 
-            // https://gitlab.kitware.com/cmake/cmake/-/blob/69a2eeb9dff5b60f2f1e5b425002a0fd45b7cadb/Modules/CMakeDetermineCompilerId.cmake#L267-271
-            // stdin is set to null to ensure that the help output is never paginated.
-            let accepts_cl_style_flags = run(
-                Command::new(path)
-                    .args(args)
-                    .arg("-?")
-                    .stdin(Stdio::null())
-                    .set_family_detection_env(env),
-                &{
-                    // the errors are not errors!
-                    let mut cargo_output = cargo_output.quiet_unless_debug();
-                    cargo_output.output = OutputKind::Discard;
-                    cargo_output
-                },
-            )
-            .is_ok();
-
             let clang = stdout.contains(r#""clang""#);
             let gcc = stdout.contains(r#""gcc""#);
             let emscripten = stdout.contains(r#""emscripten""#);
             let vxworks = stdout.contains(r#""VxWorks""#);
+
+            // https://gitlab.kitware.com/cmake/cmake/-/blob/69a2eeb9dff5b60f2f1e5b425002a0fd45b7cadb/Modules/CMakeDetermineCompilerId.cmake#L267-271
+            // stdin is set to null to ensure that the help output is never paginated.
+            //
+            // The probe tells `clang-cl` from `clang`, and `cl.exe` from a
+            // compiler that defines none of the macros. Skip it for a compiler
+            // that defines `__GNUC__` or `__VXWORKS__` but not `__clang__`:
+            // that is always GNU, except that one defining `__GNUC__` and
+            // accepting `-?` used to be taken for MSVC. No such compiler is
+            // known, and it would not accept the cl-style flags anyway.
+            let accepts_cl_style_flags = (clang || !(gcc || vxworks))
+                && run(
+                    Command::new(path)
+                        .args(args)
+                        .arg("-?")
+                        .stdin(Stdio::null())
+                        .set_family_detection_env(env),
+                    &{
+                        // the errors are not errors!
+                        let mut cargo_output = cargo_output.quiet_unless_debug();
+                        cargo_output.output = OutputKind::Discard;
+                        cargo_output
+                    },
+                )
+                .is_ok();
 
             match (clang, accepts_cl_style_flags, gcc, emscripten, vxworks) {
                 (clang_cl, true, _, false, false) => Ok(ToolFamily::Msvc { clang_cl }),
@@ -363,14 +352,13 @@ impl Tool {
                 env.inherited().clone(),
                 env.explicit.clone().into_boxed_slice(),
             );
-            if let Some(family) = cached_compiler_family.read().unwrap().get(&cache_key) {
+            if let Some(family) = cached_compiler_family.unpoisoned_read().get(&cache_key) {
                 return Ok(*family);
             }
 
             let family = detect_family_inner(path, args, env, cargo_output, out_dir)?;
             cached_compiler_family
-                .write()
-                .unwrap()
+                .unpoisoned_write()
                 .insert(cache_key, family);
             Ok(family)
         };
@@ -417,8 +405,7 @@ impl Tool {
             env_os_strings: OnceLock::new(),
             inherited_env: env.inherited().clone(),
             family,
-            cuda,
-            removed_args: Vec::new(),
+            cuda: false,
             has_internal_target_arg: false,
         }
     }
@@ -443,7 +430,7 @@ impl Tool {
             self.inherited_env.clone(),
             self.env.clone().into_boxed_slice(),
         );
-        if let Some(uses_libcxx) = cache.read().unwrap().get(&key) {
+        if let Some(uses_libcxx) = cache.unpoisoned_read().get(&key) {
             return Ok(*uses_libcxx);
         }
 
@@ -461,13 +448,20 @@ impl Tool {
         )?;
         let uses_libcxx = String::from_utf8_lossy(&stdout).contains(r#""libcxx""#);
 
-        cache.write().unwrap().insert(key, uses_libcxx);
+        cache.unpoisoned_write().insert(key, uses_libcxx);
         Ok(uses_libcxx)
     }
 
-    /// Add an argument to be stripped from the final command arguments.
-    pub(crate) fn remove_arg(&mut self, flag: OsString) {
-        self.removed_args.push(flag);
+    /// Remove every `flag` from the arguments, and for nvcc the `-Xcompiler`
+    /// that passes it on, which would take the next argument instead.
+    pub(crate) fn remove_arg(&mut self, flag: &OsStr) {
+        while let Some(i) = self.args.iter().position(|arg| arg == flag) {
+            let start = match i.checked_sub(1) {
+                Some(prev) if self.cuda && self.args[prev] == "-Xcompiler" => prev,
+                _ => i,
+            };
+            self.args.drain(start..=i);
+        }
     }
 
     /// Push an "exotic" flag to the end of the compiler's arguments list.
@@ -514,7 +508,9 @@ impl Tool {
     ///
     /// Currently only checks optimization flags.
     pub(crate) fn is_duplicate_opt_arg(&self, flag: &OsString) -> bool {
-        let flag = flag.to_str().unwrap();
+        let Some(flag) = flag.to_str() else {
+            return false;
+        };
         let mut chars = flag.chars();
 
         // Only duplicate check compiler flags
@@ -557,6 +553,14 @@ impl Tool {
     /// spawned. Its environment is set in full: the copy of the process
     /// environment this `Tool` was made with (a [`Build`](crate::Build)'s copy,
     /// see its docs), then [`Tool::get_envs`].
+    ///
+    /// On Unix, the `Debug` output of a `Command` lists every variable set on
+    /// it, so printing this one with `{:?}` prints the whole environment,
+    /// secrets included. A build script's output is kept under `target/`, from
+    /// where it can end up in a shared cache or a CI log. To log the command,
+    /// print its program and arguments ([`Command::get_program`] and
+    /// [`Command::get_args`]), or print the `Tool`, whose `Debug` output
+    /// leaves the copied environment out.
     pub fn to_command(&self) -> Command {
         self.command_with_args(&mut self.args.iter().map(OsString::as_os_str))
     }
@@ -574,7 +578,7 @@ impl Tool {
         self.inherited_env.apply(&mut cmd);
         cmd.args(&self.cc_wrapper_args);
 
-        cmd.args(args.filter(|a| !self.removed_args.iter().any(|r| r.as_os_str() == *a)));
+        cmd.args(args);
 
         for (k, v) in self.env.iter() {
             cmd.env(k, v);
@@ -622,10 +626,15 @@ impl Tool {
         self.env.iter().map(|(key, value)| (&**key, &**value))
     }
 
-    /// Returns the compiler command in format of CC environment variable.
-    /// Or empty string if CC env was not present
+    /// Returns the wrapper, compiler path, and wrapper arguments as a command
+    /// suitable for the `CC` environment variable of a configure script.
     ///
-    /// This is typically used by configure script
+    /// Returns an empty string when no compiler wrapper is configured, even if
+    /// `CC` was explicitly set. In that case, use [`Tool::path`] for the compiler
+    /// executable. For example, an unwrapped `CC="clang"` produces an empty
+    /// string, while `CC="ccache clang"` produces `"ccache clang"`.
+    ///
+    /// Compiler flags are available separately through [`Tool::cflags_env`].
     pub fn cc_env(&self) -> OsString {
         match self.cc_wrapper_path {
             Some(ref cc_wrapper_path) => {

@@ -40,6 +40,7 @@ fn try_wait_on_child(
             if status.success() {
                 Ok(Some(()))
             } else {
+                stderr_forwarder.print_failure_hint();
                 Err(cargo_output.command_failed(cmd, status))
             }
         }
@@ -172,7 +173,7 @@ pub(crate) fn run_commands_in_parallel(
                 .stderr()
                 .map(|stderr| reactor.register_stderr(stderr))
                 .transpose()?;
-            let child_registration = reactor.register_child(&child.0)?;
+            let child_registration = reactor.register_child(&child.0);
 
             cell_push(
                 &pendings,
