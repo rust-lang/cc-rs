@@ -591,6 +591,11 @@ impl Tool {
     ///
     /// Note that this may not be a path to a file on the filesystem, e.g. "cc",
     /// but rather something which will be resolved when a process is spawned.
+    ///
+    /// On Apple targets, this can be a compiler that doesn't find the SDK by
+    /// itself, such as the one `cc` runs in place of `/usr/bin/cc` on macOS.
+    /// Run it with [`Tool::args`], which include the `-isysroot`, as
+    /// [`Tool::to_command`] does.
     pub fn path(&self) -> &Path {
         &self.path
     }

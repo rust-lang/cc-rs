@@ -6096,8 +6096,7 @@ impl Build {
         if let Some(path) = self
             .build_cache
             .apple_trampolines
-            .read()
-            .expect("apple_trampolines lock failed")
+            .unpoisoned_read()
             .get(&key)
         {
             return path.clone();
@@ -6105,8 +6104,7 @@ impl Build {
         let path = self.apple_trampoline_inner(compiler, name);
         self.build_cache
             .apple_trampolines
-            .write()
-            .expect("apple_trampolines lock failed")
+            .unpoisoned_write()
             .insert(key, path.clone());
         path
     }
