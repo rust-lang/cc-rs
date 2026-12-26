@@ -403,7 +403,7 @@ fn write_warning_to(mut stdout: impl Write, line: &[u8]) {
     let _ = stdout.write_all(b"\n");
 }
 
-fn wait_on_child(
+pub(crate) fn wait_on_child(
     cmd: &Command,
     child: &mut Child,
     cargo_output: &CargoOutput,

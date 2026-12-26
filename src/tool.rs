@@ -1,7 +1,8 @@
 use crate::{
     build_env::{BuildEnv, EnvSnapshot, EnvVars},
-    command_helpers::{run_output, spawn_and_wait_for_output, CargoOutput, CommandExt},
-    run,
+    command_helpers::{
+        run_output, spawn, spawn_and_wait_for_output, wait_on_child, CargoOutput, CommandExt,
+    },
     tempfile::NamedTempfile,
     utilities::{HashRecorder, IgnoreAsciiCase, OnceLock, RwLockExt, VecMap},
     Error, ErrorKind, OutputKind,
@@ -254,26 +255,40 @@ impl Tool {
             // that is always GNU, except that one defining `__GNUC__` and
             // accepting `-?` used to be taken for MSVC. No such compiler is
             // known, and it would not accept the cl-style flags anyway.
-            let accepts_cl_style_flags = (clang || !(gcc || vxworks))
-                && run(
-                    Command::new(path)
-                        .args(args)
-                        .arg("-?")
-                        .stdin(Stdio::null())
-                        .set_family_detection_env(env),
-                    &{
-                        // the errors are not errors!
-                        let mut cargo_output = cargo_output.quiet_unless_debug();
-                        cargo_output.output = OutputKind::Discard;
-                        cargo_output
-                    },
-                )
-                .is_ok();
+            let mut zig_cc = None;
+            let accepts_cl_style_flags = if clang || !(gcc || vxworks) {
+                let mut help = Command::new(path);
+                help.args(args)
+                    .arg("-?")
+                    .stdin(Stdio::null())
+                    .set_family_detection_env(env);
+                let mut quiet = cargo_output.quiet_unless_debug();
+                quiet.output = OutputKind::Discard;
+
+                spawn(&mut help, &quiet)
+                    .and_then(|mut child| {
+                        // GNU-mode Clang usually needs both probes. Check for Zig
+                        // while -? runs, keeping debug output sequential. clang-cl
+                        // normally lacks __GNUC__ or is selected by --driver-mode.
+                        if clang
+                            && gcc
+                            && !vxworks
+                            && !cargo_output.debug
+                            && !args.iter().any(|a| a == "--driver-mode=cl")
+                        {
+                            zig_cc = Some(is_zig_cc(path, env, cargo_output));
+                        }
+                        wait_on_child(&help, &mut child, &quiet)
+                    })
+                    .is_ok()
+            } else {
+                false
+            };
 
             match (clang, accepts_cl_style_flags, gcc, emscripten, vxworks) {
                 (clang_cl, true, _, false, false) => Ok(ToolFamily::Msvc { clang_cl }),
                 (true, _, _, _, false) | (_, _, _, true, false) => Ok(ToolFamily::Clang {
-                    zig_cc: is_zig_cc(path, env, cargo_output),
+                    zig_cc: zig_cc.unwrap_or_else(|| is_zig_cc(path, env, cargo_output)),
                 }),
                 (false, false, true, _, false) | (_, _, _, _, true) => Ok(ToolFamily::Gnu),
                 (false, false, false, false, false) => {
