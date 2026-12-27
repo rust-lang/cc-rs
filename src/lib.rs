@@ -2819,11 +2819,16 @@ impl Build {
         // Every object is compiled with the same compiler and flags, so work
         // them out once.
         let compiler = self.try_get_compiler_for_compiling()?;
-        // Only actual Clang compilations get this context. Detection commands
+        // Only actual compilations get this context. Detection commands
         // and archivers retain the original output configuration.
         let mut cargo_output = self.cargo_output.clone();
-        if compiler.is_like_clang() && !self.cuda && self.get_is_cross_compile().unwrap_or(false) {
-            cargo_output.cross_compile_target = Some(Arc::from(self.get_raw_target()?));
+        if !self.cuda && self.get_is_cross_compile().unwrap_or(false) {
+            let target = self.get_raw_target()?;
+            if compiler.is_like_clang() {
+                cargo_output.cross_compile_target = Some(CrossCompileTarget::Clang(target.into()));
+            } else if compiler.is_like_gnu() && self.get_target()?.arch == "arm" {
+                cargo_output.cross_compile_target = Some(CrossCompileTarget::GnuArm(target.into()));
+            }
         }
         // Likewise for the assembler of `.asm` files, once the first one needs it.
         let mut msvc_asm_tool = None;
