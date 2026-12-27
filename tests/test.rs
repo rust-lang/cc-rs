@@ -772,6 +772,21 @@ fn several_flags_if_supported_are_each_probed_once_and_keep_their_order() {
     assert_eq!(passed, ["-Wfirst", "-Wsecond", "-Wfirst", "-Wthird"]);
 }
 
+#[test]
+fn msvc_flag_probes_serialize_pdb_writes() {
+    let mut test = Test::msvc();
+    test.collect_flag_supported_probes();
+    test.gcc()
+        .flag_if_supported("-W4")
+        .flag_if_supported("-WX")
+        .try_get_compiler()
+        .unwrap();
+
+    for i in 0..2 {
+        test.get_flag_supported_probes(i).must_have("-FS");
+    }
+}
+
 /// `flag` and `flag_if_supported` reach the command line in the order they
 /// were called in.
 /// <https://github.com/rust-lang/cc-rs/issues/855>

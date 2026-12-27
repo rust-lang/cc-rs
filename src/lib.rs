@@ -2358,11 +2358,10 @@ impl Build {
             return Ok(());
         }
 
-        let out_dir = match self.get_out_dir() {
-            Ok(dir) => Cow::Borrowed(dir),
-            Err(_) => Cow::Owned(env::temp_dir()),
+        let Ok(out_dir) = self.get_out_dir() else {
+            return Ok(());
         };
-        let compiler = self.flag_probe_compiler(tool, key, &out_dir)?;
+        let compiler = self.flag_probe_compiler(tool, key, out_dir)?;
 
         let mut probes = unknown.iter().enumerate().map(|(i, &flag)| {
             let probe = self.flag_support_probe_files(&format!("flag_check{i}"))?;
@@ -2388,6 +2387,17 @@ impl Build {
                 Ok(())
             },
         )
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn is_flags_supported_inner(
+        &self,
+        _flags: &[BuildFlag],
+        _tool: &Tool,
+        _target: &TargetInfo<'_>,
+        _key: &mut Option<CompilerFlag>,
+    ) -> Result<(), Error> {
+        Ok(())
     }
 
     fn cached_flag_support(&self, key: &CompilerFlag, flag: &OsStr) -> Option<bool> {
@@ -2502,6 +2512,8 @@ impl Build {
             // Avoid reporting that the arg is unsupported just because the
             // compiler complains that it wasn't used.
             compiler.push_cc_str("-Wno-unused-command-line-argument");
+        } else if compiler.is_like_msvc() {
+            compiler.push_cc_str("-FS");
         }
 
         let mut cmd = compiler.to_command();
@@ -3298,12 +3310,7 @@ impl Build {
         // The entries after `/link` are dropped without being probed.
         let (flags, linker_flags) = split_off_msvc_linker_flags(cmd.family, &self.flags);
         let mut ignored_flags: Vec<&OsStr> = linker_flags.iter().map(AsRef::as_ref).collect();
-        #[cfg(feature = "parallel")]
-        if let Err(e) = self.is_flags_supported_inner(flags, &cmd, &target, &mut flag_support_key) {
-            self.cargo_output.print_debug(&format_args!(
-                "failed to check flags in parallel, checking them one by one: {e}"
-            ));
-        }
+        self.is_flags_supported_inner(flags, &cmd, &target, &mut flag_support_key)?;
         for flag in flags {
             match flag {
                 BuildFlag::Always(flag) => cmd.args.push((**flag).into()),
