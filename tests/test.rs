@@ -2515,6 +2515,7 @@ fn compiler_env_build(case: &str) {
         "off" => {
             build
                 .file("foo.c")
+                .flag_if_supported("-Wall")
                 .emit_rerun_if_env_changed(false)
                 .try_compile("foo")
                 .unwrap();
@@ -2702,8 +2703,14 @@ fn compiler_env_rerun_off() {
         return;
     }
     let name = "compiler_env_rerun_off";
-    assert_compiler_env(name, "off", &[]);
+    // Not a single line, or Cargo stops watching the package's files (#765).
+    assert_eq!(compiler_env_rerun_lines(name, "off"), [""; 0]);
     assert_compiler_env(name, "off-clones", &[GCC_AND_CLANG_ENV, GCC_ENV]);
+    let lines = compiler_env_rerun_lines(name, "off-clones");
+    assert!(
+        lines.iter().any(|line| line == "CC_ENABLE_DEBUG_OUTPUT"),
+        "{lines:?}"
+    );
 }
 
 /// Each `cargo:rerun-if-env-changed` line is printed once per `Build`, even
