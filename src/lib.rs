@@ -62,6 +62,18 @@
 //!
 //! See [the Rustonomicon](https://doc.rust-lang.org/nomicon/ffi.html) for more details.
 //!
+//! Cargo doesn't rebuild the C files by itself when you edit them. `cc` prints
+//! `cargo:rerun-if-env-changed` lines for the environment variables it reads,
+//! and with any `rerun-if` line Cargo only watches [what these lines
+//! name][rerun]. So name your C files and their headers in the build script too:
+//!
+//! ```rust,no_run
+//! println!("cargo:rerun-if-changed=foo.c");
+//! println!("cargo:rerun-if-changed=bar.c");
+//! ```
+//!
+//! [rerun]: https://doc.rust-lang.org/cargo/reference/build-scripts.html#change-detection
+//!
 //! # External configuration via environment variables
 //!
 //! To control the programs and flags used for building, the builder can set a
@@ -697,7 +709,6 @@ pub struct Build {
     warnings_into_errors: bool,
     warnings: Option<bool>,
     extra_warnings: Option<bool>,
-    emit_rerun_if_env_changed: bool,
     shell_escaped_flags: Option<bool>,
     build_cache: Arc<BuildCache>,
     inherit_rustflags: bool,
@@ -848,7 +859,6 @@ impl Build {
             warnings: None,
             extra_warnings: None,
             warnings_into_errors: false,
-            emit_rerun_if_env_changed: true,
             shell_escaped_flags: None,
             build_cache: Arc::default(),
             inherit_rustflags: true,
@@ -1941,8 +1951,10 @@ impl Build {
     }
 
     /// Define whether metadata should be emitted for cargo to only trigger
-    /// rebuild when detected environment changes, by default build script is
-    /// always run on every compilation if no rerun cargo metadata is emitted.
+    /// rebuild when detected environment changes. If the build script prints no
+    /// `rerun-if` line at all, Cargo reruns it when any file of the package
+    /// changes. With `false`, cc prints no `cargo:rerun-if-env-changed` line,
+    /// not even for `CC_ENABLE_DEBUG_OUTPUT`.
     ///
     /// The `cargo:rerun-if-env-changed` lines name the variables cc reads, and
     /// those that the compiler, or a program it runs, reads by itself and that
@@ -1995,7 +2007,7 @@ impl Build {
     ///
     /// This option defaults to `true`.
     pub fn emit_rerun_if_env_changed(&mut self, emit_rerun_if_env_changed: bool) -> &mut Build {
-        self.emit_rerun_if_env_changed = emit_rerun_if_env_changed;
+        self.cargo_output.rerun_if_env_changed = emit_rerun_if_env_changed;
         self
     }
 
@@ -2456,7 +2468,7 @@ impl Build {
             .out_dir(out_dir)
             .inherit_rustflags(false)
             .inherit_trim_paths(false)
-            .emit_rerun_if_env_changed(self.emit_rerun_if_env_changed);
+            .emit_rerun_if_env_changed(self.cargo_output.rerun_if_env_changed);
         // The probe has to see the environment the compiler is invoked in,
         // or it answers a question about a different compiler than the one
         // being built with: a bare compiler name resolves through this
@@ -2912,7 +2924,7 @@ impl Build {
         }
         // Every object is compiled with the same compiler and flags, so work
         // them out once.
-        let compiler = self.try_get_compiler()?;
+        let compiler = self.try_get_compiler_for_compiling()?;
         // Only actual Clang compilations get this context. Detection commands
         // and archivers retain the original output configuration.
         let mut cargo_output = self.cargo_output.clone();
@@ -2944,6 +2956,22 @@ impl Build {
         }
 
         Ok(())
+    }
+
+    /// The compiler for commands that don't link.
+    ///
+    /// On Mac Catalyst it leaves out the library search path, which is for
+    /// callers that link with [`Self::get_compiler()`]. Clang warns that it is
+    /// unused, and with `-Werror` that fails the build.
+    fn try_get_compiler_for_compiling(&self) -> Result<Tool, Error> {
+        let mut compiler = self.try_get_compiler()?;
+        if self.get_target()?.env == "macabi" {
+            compiler.args.retain(|arg| {
+                !(arg.to_string_lossy().starts_with("-L")
+                    && Path::new(arg).ends_with("System/iOSSupport/usr/lib"))
+            });
+        }
+        Ok(compiler)
     }
 
     /// The folder compile commands run in, for the logger's
@@ -3092,7 +3120,7 @@ impl Build {
     /// This will return a result instead of panicking; see [`Self::expand()`] for
     /// the complete description.
     pub fn try_expand(&self) -> Result<Vec<u8>, Error> {
-        let compiler = self.try_get_compiler()?;
+        let compiler = self.try_get_compiler_for_compiling()?;
         let mut cmd = compiler.to_command();
         cmd.arg("-E");
 
@@ -5646,11 +5674,13 @@ impl Build {
         ),
         ("riscv32i-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32im-unknown-none-elf", Self::RISCV32_ELF),
+        ("riscv32ima-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32imac-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32imafc-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32imac-unknown-xous-elf", Self::RISCV32_ELF),
         ("riscv32imc-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv64gc-unknown-none-elf", Self::RISCV64_ELF),
+        ("riscv64im-unknown-none-elf", Self::RISCV64_ELF),
         ("riscv64imac-unknown-none-elf", Self::RISCV64_ELF),
         ("x86_64-unknown-linux-gnu", &["x86_64-linux-gnu"]),
         ("x86_64-unknown-linux-musl", &["x86_64-linux-musl", "musl"]),
@@ -5917,7 +5947,7 @@ impl Build {
     fn rerun_if_env_changed(&self, v: &str) {
         // Excluding `PATH` prevents spurious rebuilds on Windows, see
         // <https://github.com/rust-lang/cc-rs/pull/1215> for details.
-        if !self.emit_rerun_if_env_changed || !self.cargo_output.metadata || v == "PATH" {
+        if !self.cargo_output.rerun_if_env_changed || !self.cargo_output.metadata || v == "PATH" {
             return;
         }
         if !push_if_new(&self.build_cache.emitted_rerun_if_env_changed, v) {

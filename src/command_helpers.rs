@@ -25,6 +25,8 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) struct CargoOutput {
     pub(crate) metadata: bool,
+    /// Whether to print `cargo:rerun-if-env-changed` lines, if `metadata` is on.
+    pub(crate) rerun_if_env_changed: bool,
     pub(crate) warnings: bool,
     pub(crate) debug: bool,
     pub(crate) output: OutputKind,
@@ -54,6 +56,7 @@ impl CargoOutput {
         #[allow(clippy::disallowed_methods)]
         Self {
             metadata: true,
+            rerun_if_env_changed: true,
             warnings: true,
             output: OutputKind::Forward,
             debug: match std::env::var_os("CC_ENABLE_DEBUG_OUTPUT") {
@@ -161,6 +164,7 @@ impl CargoOutput {
 
     pub(crate) fn print_debug(&self, arg: &dyn Display) {
         if self.metadata
+            && self.rerun_if_env_changed
             && self
                 .checked_dbg_var
                 .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
@@ -432,12 +436,17 @@ fn missing_target_header(line: &[u8]) -> bool {
 fn write_warning(line: &[u8]) {
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
+    write_warning_to(&mut stdout, line);
+}
+
+fn write_warning_to(mut stdout: impl Write, line: &[u8]) {
+    let line = String::from_utf8_lossy(line);
     let _ = stdout.write_all(b"cargo:warning=");
-    let _ = stdout.write_all(line);
+    let _ = stdout.write_all(line.as_bytes());
     let _ = stdout.write_all(b"\n");
 }
 
-fn wait_on_child(
+pub(crate) fn wait_on_child(
     cmd: &Command,
     child: &mut Child,
     cargo_output: &CargoOutput,
@@ -864,6 +873,19 @@ mod tests {
         let stderr = b"expando.c\n\nsecond\n";
         let warnings: Vec<_> = stderr_warnings(stderr, None).collect();
         assert_eq!(warnings, [&b"expando.c"[..], &b"second"[..]]);
+    }
+
+    #[test]
+    fn warning_output_is_valid_utf8_for_cargo() {
+        let mut output = Vec::new();
+        write_warning_to(
+            &mut output,
+            b"error C2027: utilisation du type non d\xE9fini",
+        );
+        assert_eq!(
+            output,
+            b"cargo:warning=error C2027: utilisation du type non d\xEF\xBF\xBDfini\n"
+        );
     }
 }
 

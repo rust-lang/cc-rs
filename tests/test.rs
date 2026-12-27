@@ -868,6 +868,47 @@ fn msvc_flag_if_supported_without_out_dir_object_has_extension() {
     );
 }
 
+#[test]
+fn compiler_family_probes() {
+    for (markers, accepts_help, debug, probes) in [
+        (r#""gcc""#, false, false, 1),
+        (r#""clang" "gcc""#, false, false, 3),
+        (r#""clang""#, true, false, 2),
+        (r#""clang" "gcc""#, true, false, 3),
+        (r#""clang" "gcc""#, true, true, 2),
+    ] {
+        let mut test = Test::gnu();
+        test.collect_family_detection_probes();
+        let mut build = test.gcc();
+        build
+            .compiler("cc")
+            .cargo_debug(debug)
+            .env("CC_SHIM_STDOUT_FOR_FAMILY_DETECTION", markers);
+        if !accepts_help {
+            build.env("CC_SHIM_FAIL_IF_ARG", "-?");
+        }
+
+        let tool = build.try_get_compiler().unwrap();
+        if accepts_help {
+            // A successful -? takes precedence even if we also ran --version.
+            assert!(tool.is_like_clang_cl());
+        } else if markers.contains("clang") {
+            assert!(tool.is_like_clang());
+        } else {
+            assert!(tool.is_like_gnu());
+        }
+        assert_eq!(test.family_detection_probes_must_run("cc"), probes);
+        test.get_family_detection_probes(0).must_have("-E");
+        if probes == 3 {
+            // Either child may record its arguments first.
+            let mut args = test.get_family_detection_probes(1).args;
+            args.extend(test.get_family_detection_probes(2).args);
+            args.sort();
+            assert_eq!(args, ["--version", "-?"]);
+        }
+    }
+}
+
 /// cc's own probing invocations run in the environment `Build::env` sets up,
 /// and record only the class of probe a test asks for by name.
 /// <https://github.com/rust-lang/cc-rs/issues/1859>
@@ -1706,7 +1747,8 @@ fn clang_apple_mac_catalyst() {
     let sdkroot = core::str::from_utf8(&output.stdout).unwrap().trim();
 
     let test = Test::clang();
-    test.gcc()
+    let mut build = test.gcc();
+    build
         .target("aarch64-apple-ios-macabi")
         .env("IPHONEOS_DEPLOYMENT_TARGET", "15.0")
         .file("foo.c")
@@ -1725,10 +1767,18 @@ fn clang_apple_mac_catalyst() {
         "-iframework",
         &format!("{sdkroot}/System/iOSSupport/System/Library/Frameworks"),
     );
-    execution.must_have(format!("-L{sdkroot}/System/iOSSupport/usr/lib"));
     execution.must_have(format!(
         "-F{sdkroot}/System/iOSSupport/System/Library/Frameworks"
     ));
+
+    // Only for linking. Clang warns about it when it compiles.
+    let lib_dir = format!("-L{sdkroot}/System/iOSSupport/usr/lib");
+    execution.must_not_have(&lib_dir);
+    // The shim cannot preprocess, but it records the command.
+    build.try_expand().unwrap_err();
+    test.cmd(3).must_have("-E").must_not_have(&lib_dir);
+    let compiler = build.get_compiler();
+    assert!(compiler.args().iter().any(|arg| *arg == *lib_dir));
 }
 
 #[cfg(target_os = "macos")]
@@ -2550,6 +2600,7 @@ fn compiler_env_build(case: &str) {
         "off" => {
             build
                 .file("foo.c")
+                .flag_if_supported("-Wall")
                 .emit_rerun_if_env_changed(false)
                 .try_compile("foo")
                 .unwrap();
@@ -2737,8 +2788,14 @@ fn compiler_env_rerun_off() {
         return;
     }
     let name = "compiler_env_rerun_off";
-    assert_compiler_env(name, "off", &[]);
+    // Not a single line, or Cargo stops watching the package's files (#765).
+    assert_eq!(compiler_env_rerun_lines(name, "off"), [""; 0]);
     assert_compiler_env(name, "off-clones", &[GCC_AND_CLANG_ENV, GCC_ENV]);
+    let lines = compiler_env_rerun_lines(name, "off-clones");
+    assert!(
+        lines.iter().any(|line| line == "CC_ENABLE_DEBUG_OUTPUT"),
+        "{lines:?}"
+    );
 }
 
 /// Each `cargo:rerun-if-env-changed` line is printed once per `Build`, even
@@ -4378,6 +4435,29 @@ fn env_snapshot_reaches_flag_support_probe() {
     test.get_flag_supported_probes(0)
         .must_have("-Wprobed")
         .must_not_have("-Dset_after_first_read");
+}
+
+#[test]
+fn riscv_bare_metal_gnu_prefixes() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.remove("RUSTC_LINKER");
+    test.shim("riscv32-unknown-elf-gcc")
+        .shim("riscv64-unknown-elf-gcc");
+    test.env.set("PATH", test.td.path());
+
+    for (target, compiler) in [
+        ("riscv32ima-unknown-none-elf", "riscv32-unknown-elf-gcc"),
+        ("riscv64im-unknown-none-elf", "riscv64-unknown-elf-gcc"),
+    ] {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        assert_eq!(
+            build.try_get_compiler().unwrap().path(),
+            std::path::Path::new(compiler),
+            "{target}"
+        );
+    }
 }
 
 /// An empty `CROSS_COMPILE` is no prefix: the `RUSTC_LINKER` fallback still
