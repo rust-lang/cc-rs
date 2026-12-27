@@ -824,6 +824,47 @@ fn msvc_flag_if_supported_without_out_dir_object_has_extension() {
     );
 }
 
+#[test]
+fn compiler_family_probes() {
+    for (markers, accepts_help, debug, probes) in [
+        (r#""gcc""#, false, false, 1),
+        (r#""clang" "gcc""#, false, false, 3),
+        (r#""clang""#, true, false, 2),
+        (r#""clang" "gcc""#, true, false, 3),
+        (r#""clang" "gcc""#, true, true, 2),
+    ] {
+        let mut test = Test::gnu();
+        test.collect_family_detection_probes();
+        let mut build = test.gcc();
+        build
+            .compiler("cc")
+            .cargo_debug(debug)
+            .env("CC_SHIM_STDOUT_FOR_FAMILY_DETECTION", markers);
+        if !accepts_help {
+            build.env("CC_SHIM_FAIL_IF_ARG", "-?");
+        }
+
+        let tool = build.try_get_compiler().unwrap();
+        if accepts_help {
+            // A successful -? takes precedence even if we also ran --version.
+            assert!(tool.is_like_clang_cl());
+        } else if markers.contains("clang") {
+            assert!(tool.is_like_clang());
+        } else {
+            assert!(tool.is_like_gnu());
+        }
+        assert_eq!(test.family_detection_probes_must_run("cc"), probes);
+        test.get_family_detection_probes(0).must_have("-E");
+        if probes == 3 {
+            // Either child may record its arguments first.
+            let mut args = test.get_family_detection_probes(1).args;
+            args.extend(test.get_family_detection_probes(2).args);
+            args.sort();
+            assert_eq!(args, ["--version", "-?"]);
+        }
+    }
+}
+
 /// cc's own probing invocations run in the environment `Build::env` sets up,
 /// and record only the class of probe a test asks for by name.
 /// <https://github.com/rust-lang/cc-rs/issues/1859>
