@@ -34,8 +34,14 @@ pub(crate) struct CargoOutput {
     /// Whether the command only detects something, so cc recovers when it
     /// fails. Passed to the logger with a failed command.
     is_detection_cmd: bool,
-    pub(crate) cross_compile_target: Option<Arc<str>>,
+    pub(crate) cross_compile_target: Option<CrossCompileTarget>,
     checked_dbg_var: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum CrossCompileTarget {
+    Clang(Arc<str>),
+    GnuArm(Arc<str>),
 }
 
 /// Different strategies for handling compiler output (to stdout)
@@ -189,7 +195,7 @@ pub(crate) struct StderrForwarder {
     bytes_available_failed: bool,
     /// number of bytes buffered in inner
     bytes_buffered: usize,
-    missing_target_header: bool,
+    show_failure_hint: bool,
 }
 
 const MIN_BUFFER_CAPACITY: usize = 100;
@@ -203,7 +209,7 @@ impl StderrForwarder {
                 .map(|stderr| (stderr, Vec::with_capacity(MIN_BUFFER_CAPACITY))),
             cargo_output: cargo_output.clone(),
             bytes_buffered: 0,
-            missing_target_header: false,
+            show_failure_hint: false,
             #[cfg(feature = "parallel")]
             is_non_blocking: false,
             #[cfg(feature = "parallel")]
@@ -211,14 +217,19 @@ impl StderrForwarder {
         }
     }
 
-    /// Suggest checking target headers only after a real compilation fails.
+    /// Report at most one hint for a failed compilation, even if several options were rejected.
     pub(crate) fn print_failure_hint(&self) {
-        if self.missing_target_header {
-            if let Some(target) = &self.cargo_output.cross_compile_target {
-                self.cargo_output.print_warning(&format_args!(
-                    "when cross-compiling for {target}, check that the target C library headers are available and that the compiler's sysroot and include paths point to them; selecting a target does not supply its headers"
-                ));
-            }
+        if !self.show_failure_hint {
+            return;
+        }
+        match &self.cargo_output.cross_compile_target {
+            Some(CrossCompileTarget::Clang(target)) => self.cargo_output.print_warning(&format_args!(
+                "when cross-compiling for {target}, check that the target C library headers are available and that the compiler's sysroot and include paths point to them; selecting a target does not supply its headers"
+            )),
+            Some(CrossCompileTarget::GnuArm(target)) => self.cargo_output.print_warning(&format_args!(
+                "when cross-compiling for {target}, check that the selected C or C++ compiler targets 32-bit Arm. A host compiler may not recognize Arm options"
+            )),
+            None => {}
         }
     }
 
@@ -231,6 +242,17 @@ impl StderrForwarder {
     pub(crate) fn forward_available(&mut self, cmd: &Command) -> bool {
         let Some((stderr, buffer)) = self.inner.as_mut() else {
             return true;
+        };
+
+        let mut forward = |line: &[u8]| {
+            if !self.show_failure_hint {
+                self.show_failure_hint = match &self.cargo_output.cross_compile_target {
+                    Some(CrossCompileTarget::Clang(_)) => missing_target_header(line),
+                    Some(CrossCompileTarget::GnuArm(_)) => unrecognized_arm_option(line, cmd),
+                    None => false,
+                };
+            }
+            self.cargo_output.forward_stderr_line(line, cmd);
         };
 
         loop {
@@ -255,11 +277,7 @@ impl StderrForwarder {
                         // On Windows, if we get an error then the pipe is broken, so flush
                         // the buffer and bail.
                         if self.bytes_buffered > 0 {
-                            self.missing_target_header |=
-                                self.cargo_output.cross_compile_target.is_some()
-                                    && missing_target_header(&buffer[..self.bytes_buffered]);
-                            self.cargo_output
-                                .forward_stderr_line(&buffer[..self.bytes_buffered], cmd);
+                            forward(&buffer[..self.bytes_buffered]);
                         }
                         self.inner = None;
                         break true;
@@ -299,10 +317,7 @@ impl StderrForwarder {
                         // Only forward complete lines, leave the rest in the buffer.
                         if let Some((b'\n', line)) = line.split_last() {
                             consumed += line.len() + 1;
-                            self.missing_target_header |=
-                                self.cargo_output.cross_compile_target.is_some()
-                                    && missing_target_header(line);
-                            self.cargo_output.forward_stderr_line(line, cmd);
+                            forward(line);
                         }
                     }
                     if consumed > 0 && consumed < self.bytes_buffered {
@@ -314,11 +329,7 @@ impl StderrForwarder {
                 res => {
                     // End of stream: flush remaining data and bail.
                     if self.bytes_buffered > 0 {
-                        self.missing_target_header |=
-                            self.cargo_output.cross_compile_target.is_some()
-                                && missing_target_header(&buffer[..self.bytes_buffered]);
-                        self.cargo_output
-                            .forward_stderr_line(&buffer[..self.bytes_buffered], cmd);
+                        forward(&buffer[..self.bytes_buffered]);
                     }
                     if let Err(err) = res {
                         self.cargo_output.print_warning(&format_args!(
@@ -355,6 +366,34 @@ impl StderrForwarder {
         let forward_result = self.forward_available(cmd);
         assert!(forward_result, "Should have consumed all data");
     }
+}
+
+// A host GCC can reject options that are specific to 32-bit Arm. Check the
+// driver diagnostic against the invocation so an unrelated option or a
+// diagnostic quoted in the source cannot trigger this advice.
+fn unrecognized_arm_option(line: &[u8], cmd: &Command) -> bool {
+    let Ok(line) = std::str::from_utf8(line) else {
+        return false;
+    };
+    let Some((driver, quoted)) = line.split_once(": error: unrecognized command-line option ")
+    else {
+        return false;
+    };
+    if driver.is_empty() || driver.contains([':', '|']) || driver.contains(char::is_whitespace) {
+        return false;
+    }
+    let quoted = quoted.strip_suffix('\r').unwrap_or(quoted);
+    let Some(option) = quoted
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| quoted.strip_prefix('‘').and_then(|s| s.strip_suffix('’')))
+    else {
+        return false;
+    };
+    matches!(
+        option,
+        "-mthumb" | "-marm" | "-mfloat-abi=soft" | "-mfloat-abi=softfp" | "-mfloat-abi=hard"
+    ) && cmd.get_args().any(|arg| arg == option)
 }
 
 // Recognize Clang diagnostics for standard headers, not source excerpts or
@@ -817,6 +856,38 @@ impl CommandExt for Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arm_option_diagnostic_requires_a_driver_error_and_an_actual_argument() {
+        let mut cmd = Command::new("gcc");
+        cmd.args([
+            "-mthumb",
+            "-marm",
+            "-mfloat-abi=softfp",
+            "-mfloat-abi=soft",
+            "-march=armv7-a",
+            "-mtypo",
+        ]);
+        for (driver, option, expected) in [
+            ("cc.exe", "'-mthumb'\r", true),
+            ("gcc-14", "'-marm'", true),
+            ("c++", "'-mfloat-abi=soft'", true),
+            ("x86_64-linux-gnu-g++", "‘-mfloat-abi=softfp’", true),
+            ("foo.c:4:9", "'-mthumb'", false),
+            ("    1 | gcc", "'-mthumb'", false),
+            ("gcc", "'-mthumb’", false),
+            ("gcc", "'-mfloat-abi=hard'", false),
+            ("gcc", "'-mtypo'", false),
+            ("gcc", "'-march=armv7-a'", false),
+        ] {
+            let line = format!("{driver}: error: unrecognized command-line option {option}");
+            assert_eq!(
+                unrecognized_arm_option(line.as_bytes(), &cmd),
+                expected,
+                "{line}"
+            );
+        }
+    }
 
     #[test]
     fn stderr_warnings_skips_ignored_line() {

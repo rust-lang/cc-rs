@@ -5779,26 +5779,28 @@ fn build_env_last_value_wins() {
     test.cmd(0).must_have("-mmacosx-version-min=12.0");
 }
 
+#[derive(Default)]
+struct CrossCompileLog(std::sync::Mutex<Vec<(bool, String)>>);
+
+impl cc::BuildMessageLogger for CrossCompileLog {
+    fn log(
+        &self,
+        kind: cc::BuildMessageKind,
+        message: cc::BuildMessage<'_>,
+        _: &dyn std::any::Any,
+    ) {
+        self.0.lock().unwrap().push((
+            matches!(kind, cc::BuildMessageKind::GeneralWarning),
+            message.to_string(),
+        ));
+    }
+}
+
 /// Cross-compilation advice follows a failed Clang standard-header include,
 /// without blaming ordinary source errors or leaking between child commands.
 #[test]
 fn cross_compile_missing_header_hint() {
-    use cc::{BuildMessage, BuildMessageKind, BuildMessageLogger};
-    use std::{
-        any::Any,
-        sync::{Arc, Mutex},
-    };
-
-    #[derive(Default)]
-    struct Messages(Mutex<Vec<(bool, String)>>);
-    impl BuildMessageLogger for Messages {
-        fn log(&self, kind: BuildMessageKind, message: BuildMessage<'_>, _: &dyn Any) {
-            self.0.lock().unwrap().push((
-                matches!(kind, BuildMessageKind::GeneralWarning),
-                message.to_string(),
-            ));
-        }
-    }
+    use std::sync::Arc;
     let diagnostic = format!(
         "{}:1:10: fatal error: 'stdio.h' file not found\r\n",
         "long-path/".repeat(30)
@@ -5831,7 +5833,7 @@ fn cross_compile_missing_header_hint() {
         } else {
             Test::clang()
         };
-        let messages = Arc::new(Messages::default());
+        let messages = Arc::new(CrossCompileLog::default());
         let mut build = test.gcc();
         build
             .compiler(
@@ -5941,6 +5943,78 @@ fn cross_compile_missing_header_hint() {
                     && text.contains(&format!("fatal error: '{header}' file not found"))),
                 "{mode}: original diagnostic lost"
             );
+        }
+    }
+}
+
+#[test]
+fn cross_compile_gnu_arm_hint() {
+    use std::sync::Arc;
+
+    let host = "x86_64-unknown-linux-gnu";
+    let arm = "armv7-unknown-linux-gnueabihf";
+    let hard = "cc.exe: error: unrecognized command-line option '-mfloat-abi=hard'";
+    let thumb = "gcc: error: unrecognized command-line option '-mthumb'";
+    let both = format!("{thumb}\r\n{hard}\r\n");
+    for (mode, target, diagnostic, expected) in [
+        ("unterminated", arm, hard, true),
+        ("thumb", "thumbv7m-none-eabi", thumb, true),
+        ("multiple", "thumbv7em-none-eabihf", &both, true),
+        ("native", arm, hard, false),
+        ("other-target", "aarch64-unknown-linux-gnu", hard, false),
+        ("clang", arm, hard, false),
+        ("absent-flag", arm, thumb, false),
+        ("probe", arm, hard, false),
+        ("success", arm, hard, false),
+    ] {
+        let (test, driver) = if mode == "clang" {
+            (Test::clang(), "clang")
+        } else {
+            (Test::gnu(), "cc")
+        };
+        let messages = Arc::new(CrossCompileLog::default());
+        let mut build = test.gcc();
+        build
+            .compiler(test.td.path().join(driver))
+            .host(if mode == "native" { arm } else { host })
+            .target(target)
+            .cargo_metadata(false)
+            .cargo_warnings(false)
+            .message_logger(Some(messages.clone()))
+            .file("bad.c")
+            .file("other.c")
+            .env("CC_SHIM_FAILURE_STDERR", diagnostic);
+        if mode == "other-target" || mode == "clang" {
+            build.flag("-mfloat-abi=hard");
+        }
+        if mode == "probe" {
+            build.env("CC_SHIM_FAIL_IF_ARG", "-mfloat-abi=hard");
+            assert!(!build.is_flag_supported("-mfloat-abi=hard").unwrap());
+        } else if mode == "success" {
+            build.env(
+                "CC_SHIM_STDERR",
+                "error: unrecognized command-line option '-mfloat-abi=hard'",
+            );
+            build.try_compile_intermediates().unwrap();
+        } else {
+            build.env("CC_SHIM_FAIL_IF_ARG", "bad.c");
+            assert!(build.try_compile_intermediates().is_err());
+        }
+        let log = messages.0.lock().unwrap();
+        let hints: Vec<_> = log
+            .iter()
+            .filter(|(general, text)| *general && text.starts_with("when cross-compiling for "))
+            .collect();
+        assert_eq!(hints.len(), usize::from(expected), "{mode}: {log:?}");
+        if expected {
+            assert!(hints[0].1.contains(target));
+            assert!(hints[0].1.contains("32-bit Arm"));
+            for line in diagnostic.lines() {
+                assert!(
+                    log.iter().any(|(general, text)| !general && text == line),
+                    "{mode}: lost diagnostic {line}"
+                );
+            }
         }
     }
 }
