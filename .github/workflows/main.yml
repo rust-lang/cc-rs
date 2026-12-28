@@ -693,7 +693,7 @@ jobs:
           cache: false
           components: rustfmt
           toolchain: stable
-      - uses: tombi-toml/setup-tombi@8b065414db3c89093b6300c6910167ffe30cd621 # v1.12.0
+      - uses: tombi-toml/setup-tombi@9079b009e85fa0167f75ee1cdcae0bd5f581e506 # v1.12.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check Rust formatting
         run: cargo fmt -- --check
