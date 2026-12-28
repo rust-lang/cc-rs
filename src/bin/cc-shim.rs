@@ -30,8 +30,7 @@ const OUT_DIR: &str = "CC_SHIM_OUT_DIR";
 /// on. See `set_probe_env` in `src/command_helpers.rs`.
 const OUT_FILES: &str = "CC_SHIM_OUT_FILES";
 
-/// Test-only environment variable holding what to print when asked to
-/// preprocess with `-E`, instead of declining.
+/// Test-only environment variable holding what to print for a probe.
 ///
 /// cc sets this on one class of its probing invocations, renamed from the
 /// dedicated `CC_SHIM_STDOUT_FOR_*` variable the same way as [`OUT_FILES`], so a
@@ -112,6 +111,15 @@ fn main() -> ExitCode {
     let (program, args) = argv.split_first().expect("Unexpected empty args");
 
     record(program, args);
+
+    // Answer an ar version probe only if it can read the command file.
+    if let [arg] = args {
+        if let (Some(path), Some(stdout)) = (arg.strip_prefix('@'), env::var_os(STDOUT)) {
+            assert_eq!(std::fs::read(path).unwrap(), b"--version\n");
+            print!("{}", stdout.to_string_lossy());
+            return ExitCode::SUCCESS;
+        }
+    }
 
     // Compiler family detection preprocesses a probe file with `-E` and reads
     // the family out of the expansion. The shim is not a preprocessor and

@@ -4232,8 +4232,8 @@ impl Build {
         // create on the first iteration instead of appending.
         let _ = fs::remove_file(dst);
 
-        // Keep archive command lines short using a command file for known
-        // Windows librarians, or limited-length batches for other tools.
+        // Keep archive command lines short using a command file on supported
+        // Windows tools, or limited-length batches for other tools.
         //
         // Optimistically try the `D` (deterministic) ar modifier, which zeros
         // out timestamps, UIDs, and GIDs. If the archiver doesn't support it,
@@ -4281,6 +4281,20 @@ impl Build {
         } else {
             let mut objs = objs.map(|obj| Self::archive_object_arg(obj, archive_paths));
             let mut buffered = Vec::new();
+            // GNU ar rewrites the whole archive on every append. Only consider
+            // the native MinGW default, not a user-selected command or flags.
+            #[cfg(windows)]
+            let _ar_file = if target.os == "windows"
+                && target.env == "gnu"
+                && program == Path::new("ar")
+                && !any_args
+                && self.archiver.is_none()
+            {
+                buffered.extend(objs.by_ref());
+                self.try_gnu_ar_response_file(dst, &mut buffered)
+            } else {
+                None
+            };
             if msvc_lib && supports_msvc_response_files(&program, dst) {
                 buffered.extend(objs.by_ref());
             }
@@ -4292,7 +4306,7 @@ impl Build {
                 let mut remaining_len = if response_file {
                     usize::MAX
                 } else if msvc_lib || cfg!(windows) {
-                    4000
+                    WINDOWS_ARCHIVE_BATCH_LEN
                 } else {
                     UNIX_ARCHIVE_BATCH_LEN
                 };
@@ -4408,6 +4422,48 @@ impl Build {
         }
 
         Cow::Borrowed(obj)
+    }
+
+    #[cfg(windows)]
+    fn try_gnu_ar_response_file(
+        &self,
+        dst: &Path,
+        objs: &mut Vec<Cow<'_, Path>>,
+    ) -> Option<tempfile::NamedTempfile> {
+        use std::io::Seek;
+
+        if objs.len() < 2
+            || !exceeds_windows_archive_batch(objs)
+            || self.getenv_with_target_prefixes("AR").is_ok()
+            || self.get_is_cross_compile().ok()?
+        {
+            return None;
+        }
+        let contents = gnu_ar_response_contents(objs)?;
+        let mut rsp = tempfile::NamedTempfile::new(dst.parent()?, ".rsp").ok()?;
+        let name = rsp.path().to_str()?;
+        if !name.is_ascii() {
+            return None;
+        }
+        let arg = format!("@{name}");
+        let mut file = rsp.take_file()?;
+        // Check expansion of this exact path before touching the archive.
+        // Other ar implementations can use different quoting rules.
+        file.write_all(b"--version\n").ok()?;
+        let output = Command::new("ar")
+            .set_ar_detection_env(&self.env)
+            .arg(&arg)
+            .output()
+            .ok()?;
+        if !output.status.success() || !output.stdout.starts_with(b"GNU ar ") {
+            return None;
+        }
+        file.rewind().ok()?;
+        file.set_len(0).ok()?;
+        file.write_all(&contents).ok()?;
+        objs.clear();
+        objs.push(Cow::Owned(arg.into()));
+        Some(rsp)
     }
 
     fn assemble_progressive(
@@ -6571,6 +6627,36 @@ fn is_libtool(archiver: &Path) -> bool {
 /// roughly quadratic (1000 objects of 516 KiB: 22 calls and 11 s, against
 /// 1 s in one call).
 const UNIX_ARCHIVE_BATCH_LEN: usize = 64 * 1024;
+const WINDOWS_ARCHIVE_BATCH_LEN: usize = 4000;
+
+fn exceeds_windows_archive_batch(objs: &[Cow<'_, Path>]) -> bool {
+    objs.iter()
+        .fold(0usize, |len, obj| len.saturating_add(obj.as_os_str().len()))
+        > WINDOWS_ARCHIVE_BATCH_LEN
+}
+
+#[cfg(any(windows, test))]
+fn gnu_ar_response_contents(objs: &[Cow<'_, Path>]) -> Option<Vec<u8>> {
+    let mut contents = Vec::new();
+    for obj in objs {
+        // libiberty splits on whitespace, removes quotes and interprets
+        // backslashes. Avoid code page conversions and nested @files.
+        let path = obj.to_str()?;
+        if path.is_empty() || path.starts_with('@') {
+            return None;
+        }
+        for byte in path.bytes() {
+            match byte {
+                b' ' | b'\\' | b'"' | b'\'' => contents.push(b'\\'),
+                b'!'..=b'~' => (),
+                _ => return None,
+            }
+            contents.push(byte);
+        }
+        contents.push(b'\n');
+    }
+    Some(contents)
+}
 
 /// Only known Windows librarians use this format. In particular, an MSVC
 /// target can also use llvm-ar or a custom wrapper with different syntax.
@@ -6627,9 +6713,7 @@ fn supports_msvc_response_files(program: &Path, dst: &Path) -> bool {
 
 fn use_msvc_response_file(program: &Path, dst: &Path, objs: &[Cow<'_, Path>]) -> bool {
     supports_msvc_response_files(program, dst)
-        && objs.iter().fold(0usize, |len, obj| {
-            len.saturating_add(obj.as_os_str().len())
-        }) > 4000
+        && exceeds_windows_archive_batch(objs)
         // Keep explicit @files on the command line: LIB doesn't support
         // nested command files. Also retain the usual diagnostics for paths
         // containing characters that can't be represented in this list.
@@ -6801,6 +6885,21 @@ fn check_exe(exe: PathBuf) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnu_ar_response_file_escapes_paths() {
+        let objects = [
+            Cow::Borrowed(Path::new(r"C:\build dir\it's.o")),
+            Cow::Borrowed(Path::new("other/it's.o")),
+        ];
+        assert_eq!(
+            gnu_ar_response_contents(&objects).unwrap(),
+            b"C:\\\\build\\ dir\\\\it\\'s.o\nother/it\\'s.o\n"
+        );
+        for path in ["@list", "a\nb", "a\rb", "é.o", ""] {
+            assert!(gnu_ar_response_contents(&[Cow::Borrowed(Path::new(path))]).is_none());
+        }
+    }
 
     #[test]
     fn gnu_prefixes_are_sorted() {
