@@ -50,7 +50,9 @@ fn try_wait_on_child(
     }
 }
 
-type Finish<'a, T> = dyn FnMut(&Command, T, ExitStatus, &StderrForwarder) -> Result<(), Error> + 'a;
+/// Called with the position of the finished command in the iterator.
+type Finish<'a> =
+    dyn FnMut(&Command, usize, ExitStatus, &StderrForwarder) -> Result<(), Error> + 'a;
 
 pub(crate) fn run_commands_in_parallel(
     cargo_output: &CargoOutput,
@@ -58,8 +60,8 @@ pub(crate) fn run_commands_in_parallel(
 ) -> Result<(), Error> {
     run_jobs_in_parallel(
         cargo_output,
-        &mut cmds.map(|cmd| cmd.map(|cmd| (cmd, ()))),
-        &mut |cmd, (), status, stderr_forwarder| {
+        cmds,
+        &mut |cmd, _, status, stderr_forwarder| {
             cargo_output.print_debug(&status);
 
             if status.success() {
@@ -72,10 +74,10 @@ pub(crate) fn run_commands_in_parallel(
     )
 }
 
-pub(crate) fn run_jobs_in_parallel<T>(
+pub(crate) fn run_jobs_in_parallel(
     cargo_output: &CargoOutput,
-    jobs: &mut dyn Iterator<Item = Result<(Command, T), Error>>,
-    finish: &mut Finish<'_, T>,
+    cmds: &mut dyn Iterator<Item = Result<Command, Error>>,
+    finish: &mut Finish<'_>,
 ) -> Result<(), Error> {
     // When compiling objects in parallel we do a few dirty tricks to speed
     // things up:
@@ -106,7 +108,7 @@ pub(crate) fn run_jobs_in_parallel<T>(
         ChildRegistration<'_>,
         KillOnDrop,
         job_token::JobToken,
-        Option<T>,
+        Option<usize>,
     )>::new());
     let is_disconnected = Cell::new(false);
     let has_made_progress = Cell::new(false);
@@ -124,14 +126,14 @@ pub(crate) fn run_jobs_in_parallel<T>(
 
             let pendings_is_empty = cell_modify(&pendings, |pendings| {
                 // Try waiting on them.
-                pendings.retain_mut(|(cmd, stderr_registration, _, child, _token, data)| {
+                pendings.retain_mut(|(cmd, stderr_registration, _, child, _token, index)| {
                     let finished = try_wait_on_child(cmd, &mut child.0, &mut child.1).and_then(
-                        |status| match (status, data.take()) {
-                            (Some(status), Some(job)) => {
-                                finish(cmd, job, status, &child.1).map(|()| true)
+                        |status| match (status, index.take()) {
+                            (Some(status), Some(i)) => {
+                                finish(cmd, i, status, &child.1).map(|()| true)
                             }
-                            (_, job) => {
-                                *data = job;
+                            (_, i) => {
+                                *index = i;
                                 Ok(false)
                             }
                         },
@@ -186,8 +188,8 @@ pub(crate) fn run_jobs_in_parallel<T>(
         // Limit our parallelism globally with a jobserver.
         let mut tokens = job_token::ActiveJobTokenServer::new();
 
-        for res in jobs {
-            let (mut cmd, data) = res?;
+        for (i, res) in cmds.enumerate() {
+            let mut cmd = res?;
             let token = tokens.acquire(&reactor).await?;
 
             let mut child = spawn(&mut cmd, cargo_output)?;
@@ -210,7 +212,7 @@ pub(crate) fn run_jobs_in_parallel<T>(
                     child_registration,
                     child,
                     token,
-                    Some(data),
+                    Some(i),
                 ),
             );
 

@@ -2303,9 +2303,54 @@ impl Build {
         }
     }
 
+    /// Returns the `flags` that `tool` supports, in the order they were given.
+    ///
     /// `key` holds the cache key for `tool` and this `Build`, or `None` to
     /// build it here. A caller that probes several flags of one tool passes
     /// the same `key` to each call, so it is built once.
+    fn is_flags_supported_inner<'f>(
+        &self,
+        flags: &[&'f OsStr],
+        tool: &Tool,
+        target: &TargetInfo<'_>,
+        key: &mut Option<CompilerFlag>,
+    ) -> Result<Vec<&'f OsStr>, Error> {
+        if flags.is_empty() {
+            return Ok(Vec::new());
+        }
+        let key = &*key.get_or_insert_with(|| self.flag_support_cache_key(tool));
+        assert_eq!(&*key.compiler, tool.path());
+
+        let mut unknown: Vec<&OsStr> = Vec::new();
+        for &flag in flags {
+            // The probe build drops `/link` in `try_get_compiler`, so it would
+            // compile fine and wrongly report `/link` as supported.
+            if self.cached_flag_support(key, flag).is_none()
+                && !(tool.is_like_msvc() && is_msvc_link_flag(flag))
+                && !unknown.contains(&flag)
+            {
+                unknown.push(flag);
+            }
+        }
+
+        #[cfg(feature = "parallel")]
+        if unknown.len() > 1 {
+            self.probe_flags_in_parallel(&unknown, tool, target, key)?;
+        }
+
+        for flag in unknown {
+            if self.cached_flag_support(key, flag).is_none() {
+                self.probe_flag(flag, tool, target, key)?;
+            }
+        }
+
+        Ok(flags
+            .iter()
+            .copied()
+            .filter(|flag| self.cached_flag_support(key, flag) == Some(true))
+            .collect())
+    }
+
     fn is_flag_supported_inner(
         &self,
         flag: &OsStr,
@@ -2313,19 +2358,17 @@ impl Build {
         target: &TargetInfo<'_>,
         key: &mut Option<CompilerFlag>,
     ) -> Result<bool, Error> {
-        let key = &*key.get_or_insert_with(|| self.flag_support_cache_key(tool));
-        assert_eq!(&*key.compiler, tool.path());
+        let supported = self.is_flags_supported_inner(&[flag], tool, target, key)?;
+        Ok(!supported.is_empty())
+    }
 
-        if let Some(is_supported) = self.cached_flag_support(key, flag) {
-            return Ok(is_supported);
-        }
-
-        // The probe build drops `/link` in `try_get_compiler`, so it would
-        // compile fine and wrongly report `/link` as supported.
-        if tool.is_like_msvc() && is_msvc_link_flag(flag) {
-            return Ok(false);
-        }
-
+    fn probe_flag(
+        &self,
+        flag: &OsStr,
+        tool: &Tool,
+        target: &TargetInfo<'_>,
+        key: &CompilerFlag,
+    ) -> Result<(), Error> {
         let probe = self.flag_support_probe_files("flag_check")?;
         let compiler = self.flag_probe_compiler(tool, key, &probe.dir)?;
         let mut cmd =
@@ -2338,78 +2381,49 @@ impl Build {
         let is_supported = output.status.success() && output.stderr.is_empty();
         self.cache_flag_support(key, flag, is_supported);
 
-        Ok(is_supported)
+        Ok(())
     }
 
     #[cfg(feature = "parallel")]
-    fn is_flags_supported_inner(
+    fn probe_flags_in_parallel(
         &self,
-        flags: &[BuildFlag],
+        flags: &[&OsStr],
         tool: &Tool,
         target: &TargetInfo<'_>,
-        key: &mut Option<CompilerFlag>,
+        key: &CompilerFlag,
     ) -> Result<(), Error> {
-        let mut unknown: Vec<&OsStr> = Vec::new();
-        for flag in flags {
-            let BuildFlag::IfSupported(flag) = flag else {
-                continue;
-            };
-            let flag: &OsStr = flag;
-            let key = &*key.get_or_insert_with(|| self.flag_support_cache_key(tool));
-            if self.cached_flag_support(key, flag).is_none()
-                && !(tool.is_like_msvc() && is_msvc_link_flag(flag))
-                && !unknown.contains(&flag)
-            {
-                unknown.push(flag);
-            }
-        }
-        let Some(key) = key.as_ref() else {
-            return Ok(());
-        };
-        if unknown.len() < 2 {
-            return Ok(());
-        }
-
-        let Ok(out_dir) = self.get_out_dir() else {
-            return Ok(());
-        };
-        let compiler = self.flag_probe_compiler(tool, key, out_dir)?;
-
-        let mut probes = unknown.iter().enumerate().map(|(i, &flag)| {
-            let probe = self.flag_support_probe_files(&format!("flag_check{i}"))?;
+        let probes = (0..flags.len())
+            .map(|i| self.flag_support_probe_files(&format!("flag_check{i}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let compiler = self.flag_probe_compiler(tool, key, &probes[0].dir)?;
+        let mut cmds = flags.iter().zip(&probes).map(|(&flag, probe)| {
             let mut cmd = self.create_flag_supported_detection_command(
                 flag,
                 compiler.clone(),
                 tool,
                 target,
-                &probe,
+                probe,
             );
             cmd.stdin(Stdio::null());
-            Ok((cmd, (flag, probe)))
+            Ok(cmd)
         });
 
         parallel::run_jobs_in_parallel(
             &self.cargo_output.for_parallel_probe(),
-            &mut probes,
-            &mut |_, (flag, probe), status, stderr| {
-                drop(probe);
+            &mut cmds,
+            &mut |_, i, status, stderr| {
                 if let Some(has_stderr) = stderr.captured_output() {
-                    self.cache_flag_support(key, flag, status.success() && !has_stderr);
+                    let is_supported = status.success() && !has_stderr;
+                    // Several `cl` probes may write the same file, for example
+                    // a listing with `/FAs`. A failed flag is left out of the
+                    // cache, so that it is checked again alone.
+                    if is_supported || !tool.is_like_msvc() {
+                        self.cache_flag_support(key, flags[i], is_supported);
+                    }
                 }
                 Ok(())
             },
         )
-    }
-
-    #[cfg(not(feature = "parallel"))]
-    fn is_flags_supported_inner(
-        &self,
-        _flags: &[BuildFlag],
-        _tool: &Tool,
-        _target: &TargetInfo<'_>,
-        _key: &mut Option<CompilerFlag>,
-    ) -> Result<(), Error> {
-        Ok(())
     }
 
     fn cached_flag_support(&self, key: &CompilerFlag, flag: &OsStr) -> Option<bool> {
@@ -2511,6 +2525,14 @@ impl Build {
             (tool.path(), tool.cuda),
             "the probe must run the compiler it checks"
         );
+        // The probe runs in `probe.dir`, so a relative path wouldn't be found
+        // there. A bare name is looked up in `PATH`.
+        if compiler.path.components().count() > 1 {
+            if let Ok(dir) = env::current_dir() {
+                compiler.path = dir.join(&compiler.path);
+            }
+        }
+
         // Like a probe given its compiler, one that finds nvcc runs it without
         // the compiler cache from `RUSTC_WRAPPER`.
         compiler.cc_wrapper_path = None;
@@ -3338,15 +3360,20 @@ impl Build {
         // The entries after `/link` are dropped without being probed.
         let (flags, linker_flags) = split_off_msvc_linker_flags(cmd.family, &self.flags);
         let mut ignored_flags: Vec<&OsStr> = linker_flags.iter().map(AsRef::as_ref).collect();
-        self.is_flags_supported_inner(flags, &cmd, &target, &mut flag_support_key)?;
+        let optional_flags: Vec<&OsStr> = flags
+            .iter()
+            .filter_map(|flag| match flag {
+                BuildFlag::IfSupported(flag) => Some(&**flag),
+                BuildFlag::Always(_) => None,
+            })
+            .collect();
+        let supported_flags =
+            self.is_flags_supported_inner(&optional_flags, &cmd, &target, &mut flag_support_key)?;
         for flag in flags {
             match flag {
                 BuildFlag::Always(flag) => cmd.args.push((**flag).into()),
                 BuildFlag::IfSupported(flag) => {
-                    if self
-                        .is_flag_supported_inner(flag, &cmd, &target, &mut flag_support_key)
-                        .unwrap_or(false)
-                    {
+                    if supported_flags.contains(&&**flag) {
                         cmd.push_cc_arg((**flag).into());
                     }
                 }
