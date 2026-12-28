@@ -3720,8 +3720,11 @@ impl Build {
                 // Arm Target Details
                 //
 
-                // Set Float ABI for all Arm bare-metal targets using EABIHF
-                if target.arch == "arm" && target.os == "none" && target.abi == "eabihf" {
+                // The arm-none-eabi toolchain defaults to the soft-float calling convention.
+                if target.arch == "arm"
+                    && matches!(target.os, "none" | "nuttx")
+                    && target.abi == "eabihf"
+                {
                     cmd.push_arg_str("-mfloat-abi=hard");
                 }
                 // Set -mthumb for all Thumb targets
@@ -5463,6 +5466,8 @@ impl Build {
         ("armv7-unknown-netbsd-eabihf", "armv7--netbsdelf-eabihf"),
         ("armv7a-none-eabi", "arm-none-eabi"),
         ("armv7a-none-eabihf", "arm-none-eabi"),
+        ("armv7a-nuttx-eabi", "arm-none-eabi"),
+        ("armv7a-nuttx-eabihf", "arm-none-eabi"),
         ("armv7neon-unknown-linux-gnueabihf", "arm-linux-gnueabihf"),
         ("armv7neon-unknown-linux-musleabihf", "arm-linux-musleabihf"),
         ("armv7r-none-eabi", "arm-none-eabi"),
@@ -5518,13 +5523,19 @@ impl Build {
         ("thumbv5te-none-eabi", "arm-none-eabi"),
         ("thumbv6-none-eabi", "arm-none-eabi"),
         ("thumbv6m-none-eabi", "arm-none-eabi"),
+        ("thumbv6m-nuttx-eabi", "arm-none-eabi"),
         ("thumbv7-unknown-linux-gnueabihf", "arm-linux-gnueabihf"),
         ("thumbv7-unknown-linux-musleabihf", "arm-linux-musleabihf"),
         ("thumbv7a-none-eabi", "arm-none-eabi"),
         ("thumbv7a-none-eabihf", "arm-none-eabi"),
+        ("thumbv7a-nuttx-eabi", "arm-none-eabi"),
+        ("thumbv7a-nuttx-eabihf", "arm-none-eabi"),
         ("thumbv7em-none-eabi", "arm-none-eabi"),
         ("thumbv7em-none-eabihf", "arm-none-eabi"),
+        ("thumbv7em-nuttx-eabi", "arm-none-eabi"),
+        ("thumbv7em-nuttx-eabihf", "arm-none-eabi"),
         ("thumbv7m-none-eabi", "arm-none-eabi"),
+        ("thumbv7m-nuttx-eabi", "arm-none-eabi"),
         ("thumbv7neon-unknown-linux-gnueabihf", "arm-linux-gnueabihf"),
         (
             "thumbv7neon-unknown-linux-musleabihf",
@@ -5533,8 +5544,11 @@ impl Build {
         ("thumbv7r-none-eabi", "arm-none-eabi"),
         ("thumbv7r-none-eabihf", "arm-none-eabi"),
         ("thumbv8m.base-none-eabi", "arm-none-eabi"),
+        ("thumbv8m.base-nuttx-eabi", "arm-none-eabi"),
         ("thumbv8m.main-none-eabi", "arm-none-eabi"),
         ("thumbv8m.main-none-eabihf", "arm-none-eabi"),
+        ("thumbv8m.main-nuttx-eabi", "arm-none-eabi"),
+        ("thumbv8m.main-nuttx-eabihf", "arm-none-eabi"),
         ("thumbv8r-none-eabihf", "arm-none-eabi"),
         ("x86_64-pc-windows-gnu", "x86_64-w64-mingw32"),
         ("x86_64-pc-windows-gnullvm", "x86_64-w64-mingw32"),
