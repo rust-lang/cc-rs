@@ -375,25 +375,29 @@ fn unrecognized_arm_option(line: &[u8], cmd: &Command) -> bool {
     let Ok(line) = std::str::from_utf8(line) else {
         return false;
     };
-    let Some((driver, quoted)) = line.split_once(": error: unrecognized command-line option ")
+    let Some((driver, quoted)) = line
+        .split_once(": error: unrecognized command-line option ")
+        // GCC 9 and older write it without the hyphen.
+        .or_else(|| line.split_once(": error: unrecognized command line option "))
     else {
         return false;
     };
     if driver.is_empty() || driver.contains([':', '|']) || driver.contains(char::is_whitespace) {
         return false;
     }
-    let quoted = quoted.strip_suffix('\r').unwrap_or(quoted);
-    let Some(option) = quoted
+    // A suggestion can follow the option: `'-marm'; did you mean '-mabm'?`
+    let Some((option, _)) = quoted
         .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .or_else(|| quoted.strip_prefix('‘').and_then(|s| s.strip_suffix('’')))
+        .and_then(|s| s.split_once('\''))
+        .or_else(|| quoted.strip_prefix('‘').and_then(|s| s.split_once('’')))
     else {
         return false;
     };
-    matches!(
+    let is_arm_option = matches!(
         option,
         "-mthumb" | "-marm" | "-mfloat-abi=soft" | "-mfloat-abi=softfp" | "-mfloat-abi=hard"
-    ) && cmd.get_args().any(|arg| arg == option)
+    ) || option.starts_with("-mfpu=");
+    is_arm_option && cmd.get_args().any(|arg| arg == option)
 }
 
 // Recognize Clang diagnostics for standard headers, not source excerpts or
@@ -865,6 +869,7 @@ mod tests {
             "-marm",
             "-mfloat-abi=softfp",
             "-mfloat-abi=soft",
+            "-mfpu=vfp",
             "-march=armv7-a",
             "-mtypo",
         ]);
@@ -873,19 +878,27 @@ mod tests {
             ("gcc-14", "'-marm'", true),
             ("c++", "'-mfloat-abi=soft'", true),
             ("x86_64-linux-gnu-g++", "‘-mfloat-abi=softfp’", true),
+            ("gcc", "'-mfpu=vfp'", true),
+            ("gcc", "'-marm'; did you mean '-mabm'?", true),
+            ("gcc", "‘-marm’; did you mean ‘-mabm’?\r", true),
             ("foo.c:4:9", "'-mthumb'", false),
             ("    1 | gcc", "'-mthumb'", false),
             ("gcc", "'-mthumb’", false),
             ("gcc", "'-mfloat-abi=hard'", false),
+            ("gcc", "'-mfpu=neon'", false),
+            ("gcc", "'-mabm'; did you mean '-marm'?", false),
             ("gcc", "'-mtypo'", false),
             ("gcc", "'-march=armv7-a'", false),
         ] {
-            let line = format!("{driver}: error: unrecognized command-line option {option}");
-            assert_eq!(
-                unrecognized_arm_option(line.as_bytes(), &cmd),
-                expected,
-                "{line}"
-            );
+            // GCC 9 and older write `command line`.
+            for words in ["command-line", "command line"] {
+                let line = format!("{driver}: error: unrecognized {words} option {option}");
+                assert_eq!(
+                    unrecognized_arm_option(line.as_bytes(), &cmd),
+                    expected,
+                    "{line}"
+                );
+            }
         }
     }
 
