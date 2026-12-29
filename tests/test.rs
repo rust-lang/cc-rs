@@ -4398,21 +4398,23 @@ fn riscv_bare_metal_gnu_prefixes() {
     let mut test = Test::gnu();
     test.env.remove("CROSS_COMPILE");
     test.env.remove("RUSTC_LINKER");
-    test.shim("riscv32-unknown-elf-gcc")
-        .shim("riscv64-unknown-elf-gcc");
+    let gcc32 = "riscv32-unknown-elf-gcc";
+    let gcc64 = "riscv64-unknown-elf-gcc";
+    test.shim(gcc32).shim(gcc64);
     test.env.set("PATH", test.td.path());
 
-    for (target, compiler) in [
-        ("riscv32ima-unknown-none-elf", "riscv32-unknown-elf-gcc"),
-        ("riscv64im-unknown-none-elf", "riscv64-unknown-elf-gcc"),
+    for (target, compiler, abi) in [
+        ("riscv32e-unknown-none-elf", gcc32, "-mabi=ilp32e"),
+        ("riscv32em-unknown-none-elf", gcc32, "-mabi=ilp32e"),
+        ("riscv32emc-unknown-none-elf", gcc32, "-mabi=ilp32e"),
+        ("riscv32ima-unknown-none-elf", gcc32, "-mabi=ilp32"),
+        ("riscv64im-unknown-none-elf", gcc64, "-mabi=lp64"),
     ] {
         let mut build = test.gcc();
         build.target(target).host("x86_64-unknown-linux-gnu");
-        assert_eq!(
-            build.try_get_compiler().unwrap().path(),
-            std::path::Path::new(compiler),
-            "{target}"
-        );
+        let tool = build.try_get_compiler().unwrap();
+        assert_eq!(tool.path(), std::path::Path::new(compiler), "{target}");
+        assert!(tool.args().iter().any(|a| a == abi), "{target}");
     }
 }
 
