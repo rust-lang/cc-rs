@@ -2468,8 +2468,7 @@ impl Build {
 
     /// Run the compiler, generating the file `output`
     ///
-    /// This will return a result instead of panicking; see [`Self::compile()`] for
-    /// the complete description.
+    /// Like [`Self::compile`], but returns an error instead of exiting the process.
     pub fn try_compile(&self, output: &str) -> Result<(), Error> {
         // Reject a bad name before compiling anything.
         lib_and_archive_names(output, "compile")?;
@@ -2599,7 +2598,7 @@ impl Build {
             None => "none",
         };
         if cudart != "none" {
-            if let Some(nvcc) = self.which(&self.get_compiler().path, None) {
+            if let Some(nvcc) = self.which(&self.try_get_compiler()?.path, None) {
                 // Try to figure out the -L search path. If it fails,
                 // it's on user to specify one by passing it through
                 // RUSTFLAGS environment variable.
@@ -2692,11 +2691,11 @@ impl Build {
     /// but this usage is deprecated; please omit `lib` and `.a` in the argument
     /// that you pass.
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if `output` is not formatted correctly or if one of the underlying
-    /// compiler commands fails. It can also panic if it fails reading file names
-    /// or creating directories.
+    /// If [`Self::try_compile`] returns an error, this prints it to stderr and
+    /// exits the process with status 1. Use that method to handle errors such
+    /// as an invalid `output`, a failed compiler command or a file system error.
     pub fn compile(&self, output: &str) {
         if let Err(e) = self.try_compile(output) {
             fail(&e.message);
@@ -2712,6 +2711,11 @@ impl Build {
     /// [`Build::create_archive`] and [`emit_link_directives`] do the rest of
     /// what [`Build::compile`] does, so the objects can be changed or added to
     /// in between.
+    ///
+    /// # Process exit
+    ///
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_compile_intermediates`] to handle the error.
     pub fn compile_intermediates(&self) -> Vec<PathBuf> {
         match self.try_compile_intermediates() {
             Ok(v) => v,
@@ -2722,7 +2726,8 @@ impl Build {
     /// Run the compiler, generating intermediate files, but without linking
     /// them into an archive file.
     ///
-    /// This will return a result instead of panicking; see `compile_intermediates()` for the complete description.
+    /// Like [`Self::compile_intermediates`], but returns an error instead of
+    /// exiting the process.
     pub fn try_compile_intermediates(&self) -> Result<Vec<PathBuf>, Error> {
         let dst = self.get_out_dir()?;
         let objects = objects_from_files(
@@ -2765,10 +2770,12 @@ impl Build {
     /// cc::emit_link_directives(&build, &library);
     /// ```
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if `output` is not formatted correctly, if `CC_FORCE_DISABLE` is
-    /// set, or if the archiver fails.
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_create_archive`] to handle errors such as an
+    /// invalid `output`, a build disabled by `CC_FORCE_DISABLE` or an archiver
+    /// failure.
     pub fn create_archive<P>(&self, output: &str, objects: P) -> PathBuf
     where
         P: IntoIterator,
@@ -2783,8 +2790,8 @@ impl Build {
     /// Create a static library from object files, the way [`Build::compile`]
     /// does after compiling.
     ///
-    /// This will return a result instead of panicking; see
-    /// [`Build::create_archive`] for the complete description.
+    /// Like [`Self::create_archive`], but returns an error instead of exiting
+    /// the process.
     pub fn try_create_archive<P>(&self, output: &str, objects: P) -> Result<PathBuf, Error>
     where
         P: IntoIterator,
@@ -3016,8 +3023,7 @@ impl Build {
         cmd.arg(src);
     }
 
-    /// This will return a result instead of panicking; see [`Self::expand()`] for
-    /// the complete description.
+    /// Like [`Self::expand`], but returns an error instead of exiting the process.
     pub fn try_expand(&self) -> Result<Vec<u8>, Error> {
         let compiler = self.try_get_compiler_for_compiling()?;
         let mut cmd = compiler.to_command();
@@ -3063,9 +3069,11 @@ impl Build {
     ///
     /// This is only relevant for C and C++ files.
     ///
-    /// # Panics
-    /// Panics if more than one file is present in the config, or if compiler
-    /// path has an invalid file name.
+    /// # Process exit
+    ///
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_expand`] to handle errors such as passing
+    /// more than one input file.
     ///
     /// # Example
     /// ```no_run
@@ -3093,9 +3101,10 @@ impl Build {
     /// environment variables (a number of which are inspected here), and then
     /// falling back to the default configuration.
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if an error occurred while determining the architecture.
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_get_compiler`] to handle the error.
     pub fn get_compiler(&self) -> Tool {
         match self.try_get_compiler() {
             Ok(tool) => tool,
@@ -3105,8 +3114,8 @@ impl Build {
 
     /// Get the compiler that's in use for this configuration.
     ///
-    /// This will return a result instead of panicking; see
-    /// [`get_compiler()`](Self::get_compiler) for the complete description.
+    /// Like [`Self::get_compiler`], but returns an error instead of exiting
+    /// the process.
     pub fn try_get_compiler(&self) -> Result<Tool, Error> {
         let opt_level = self.get_opt_level()?;
         let target = self.get_target()?;
@@ -4319,7 +4328,7 @@ impl Build {
 
             let out_dir = self.get_out_dir()?;
             let dlink = out_dir.join(lib_name.to_owned() + "_dlink.o");
-            let mut nvcc = self.get_compiler().to_command();
+            let mut nvcc = self.try_get_compiler()?.to_command();
             nvcc.arg("--device-link").arg("-o").arg(&dlink).arg(dst);
             run(&mut nvcc, &self.cargo_output)?;
             if libtool {
@@ -5169,9 +5178,10 @@ impl Build {
     /// its `Debug` output lists on Unix. To log the command, print its program
     /// and arguments instead.
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if an error occurred while determining the architecture.
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_get_archiver`] to handle the error.
     pub fn get_archiver(&self) -> Command {
         match self.try_get_archiver() {
             Ok(tool) => tool,
@@ -5181,8 +5191,8 @@ impl Build {
 
     /// Get the archiver that's in use for this configuration.
     ///
-    /// This will return a result instead of panicking;
-    /// see [`Self::get_archiver`] for the complete description.
+    /// Like [`Self::get_archiver`], but returns an error instead of exiting
+    /// the process.
     pub fn try_get_archiver(&self) -> Result<Command, Error> {
         Ok(self.try_get_archiver_and_flags()?.0)
     }
@@ -5231,9 +5241,10 @@ impl Build {
     /// its `Debug` output lists on Unix. To log the command, print its program
     /// and arguments instead.
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if an error occurred while determining the architecture.
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_get_ranlib`] to handle the error.
     pub fn get_ranlib(&self) -> Command {
         match self.try_get_ranlib() {
             Ok(tool) => tool,
@@ -5243,8 +5254,8 @@ impl Build {
 
     /// Get the ranlib that's in use for this configuration.
     ///
-    /// This will return a result instead of panicking;
-    /// see [`Self::get_ranlib`] for the complete description.
+    /// Like [`Self::get_ranlib`], but returns an error instead of exiting
+    /// the process.
     pub fn try_get_ranlib(&self) -> Result<Command, Error> {
         let mut cmd = self.get_base_ranlib()?;
         if let Some(flags) = self.envflags("RANLIBFLAGS")? {
@@ -6416,10 +6427,12 @@ impl Default for Build {
 /// [`Build::cpp_link_stdlib`], and [`Build::cudart`]. The lines are not
 /// printed when [`Build::cargo_metadata`] is off.
 ///
-/// # Panics
+/// # Process exit
 ///
-/// Panics if `library` has no folder or its file name doesn't have one of the
-/// forms above, or if the libraries to link with it can't be determined.
+/// On failure, prints the error to stderr and exits the process with
+/// status 1. Use [`try_emit_link_directives`] to handle errors such as a
+/// library path without a parent directory, an invalid file name or a
+/// failure to determine the libraries to link.
 pub fn emit_link_directives<P: AsRef<Path>>(build: &Build, library: P) {
     if let Err(e) = try_emit_link_directives(build, library) {
         fail(&e.message);
@@ -6429,8 +6442,8 @@ pub fn emit_link_directives<P: AsRef<Path>>(build: &Build, library: P) {
 /// Emit the `cargo:` lines that link a static library into the crate being
 /// built, the way [`Build::compile`] does after creating its archive.
 ///
-/// This will return a result instead of panicking; see
-/// [`emit_link_directives`] for the complete description.
+/// Like [`emit_link_directives`], but returns an error instead of exiting the
+/// process.
 pub fn try_emit_link_directives<P: AsRef<Path>>(build: &Build, library: P) -> Result<(), Error> {
     let library = library.as_ref();
     let file_name = library.file_name().and_then(OsStr::to_str).unwrap_or("");
