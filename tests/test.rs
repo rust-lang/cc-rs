@@ -5305,6 +5305,28 @@ fn create_archive_respects_cc_force_disable() {
 }
 
 #[test]
+fn cuda_link_steps_return_compiler_errors() {
+    let test = Test::gnu();
+    let mut build = cargo_build(&test);
+    // Leave OPT_LEVEL unset so compiler selection fails before running nvcc.
+    let target = "x86_64-unknown-linux-gnu";
+    build
+        .set_envs_snapshot([("HOST", target), ("TARGET", target)])
+        .archiver(test.td.path().join("ar"))
+        .cuda(true)
+        .file("foo.cu");
+
+    let err = cc::try_emit_link_directives(&build, "out/libfoo.a").unwrap_err();
+    assert!(err.to_string().contains("OPT_LEVEL"), "{err}");
+
+    // With no objects to archive, the first command would be the device link.
+    let err = build
+        .try_create_archive("foo", std::iter::empty::<&str>())
+        .unwrap_err();
+    assert!(err.to_string().contains("OPT_LEVEL"), "{err}");
+}
+
+#[test]
 fn emit_link_directives_checks_its_arguments() {
     {
         let test = Test::gnu();
