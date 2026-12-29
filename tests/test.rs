@@ -2814,6 +2814,87 @@ fn gnu_ar_batch_length_follows_the_host() {
 }
 
 #[test]
+#[cfg(windows)]
+fn gnu_ar_uses_one_response_file_for_large_mingw_archives() {
+    const TARGET: &str = "x86_64-pc-windows-gnu";
+    let objects = ["a".repeat(2300), "b".repeat(2300)];
+    let mut test = Test::gnu();
+    test.collect_ar_detection_probes();
+    let mut build = test.gcc();
+    build.target(TARGET).host(TARGET);
+    build.env(
+        "CC_SHIM_STDOUT_FOR_AR_DETECTION",
+        "GNU ar (GNU Binutils) 2.43",
+    );
+    build.try_create_archive("foo", &objects).unwrap();
+
+    if test.td.path().to_string_lossy().is_ascii() {
+        let probe = test.get_ar_detection_probes(0);
+        let path = probe.args[0].strip_prefix('@').unwrap();
+        test.cmd(0).must_have("cqD").must_have(&probe.args[0]);
+        test.cmd(1).must_have("sD");
+        assert!(!std::path::Path::new(path).exists());
+    } else {
+        test.cmd(0).must_have(&objects[0]);
+        test.cmd(1).must_have(&objects[1]);
+    }
+}
+
+#[test]
+#[cfg(all(windows, target_env = "gnu", target_arch = "x86_64"))]
+fn native_gnu_ar_preserves_member_names_with_spaces() {
+    let _env = GlobalEnv::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let mut build = cc::Build::new();
+    build
+        .host("x86_64-pc-windows-gnu")
+        .target("x86_64-pc-windows-gnu")
+        .out_dir(temp.path())
+        .cargo_metadata(false);
+
+    // Exceed one batch even when the temporary directory has a short name.
+    let names: Vec<_> = (0..80)
+        .map(|i| format!("item {i:03} {}.o", "x".repeat(50)))
+        .collect();
+    let objects: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        })
+        .collect();
+    let archive = build.try_create_archive("foo", &objects).unwrap();
+    let output = build.get_archiver().arg("t").arg(archive).output().unwrap();
+    assert!(output.status.success());
+    let listing = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(listing.lines().collect::<Vec<_>>(), names);
+}
+
+#[test]
+#[cfg(windows)]
+fn gnu_ar_batches_unknown_or_explicit_archivers() {
+    const TARGET: &str = "x86_64-pc-windows-gnu";
+    let objects = ["a".repeat(2300), "b".repeat(2300)];
+    for explicit in [false, true] {
+        let test = Test::gnu();
+        let mut build = test.gcc();
+        build.target(TARGET).host(TARGET);
+        if explicit {
+            build.archiver("ar");
+            build.env(
+                "CC_SHIM_STDOUT_FOR_AR_DETECTION",
+                "GNU ar (GNU Binutils) 2.43",
+            );
+        }
+        build.try_create_archive("foo", &objects).unwrap();
+        test.cmd(0).must_have("cqD").must_have(&objects[0]);
+        test.cmd(1).must_have("cqD").must_have(&objects[1]);
+        test.cmd(2).must_have("sD");
+    }
+}
+
+#[test]
 fn gnu_ar_deterministic_flag_fallback() {
     let test = Test::gnu();
     test.gcc()
