@@ -4416,6 +4416,43 @@ fn riscv_bare_metal_gnu_prefixes() {
     }
 }
 
+#[test]
+fn nuttx_arm_gnu_toolchain() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.remove("RUSTC_LINKER");
+    test.shim("arm-none-eabi-gcc");
+    test.env.set("PATH", test.td.path());
+
+    for target in [
+        "armv7a-nuttx-eabi",
+        "armv7a-nuttx-eabihf",
+        "thumbv6m-nuttx-eabi",
+        "thumbv7a-nuttx-eabi",
+        "thumbv7a-nuttx-eabihf",
+        "thumbv7em-nuttx-eabi",
+        "thumbv7em-nuttx-eabihf",
+        "thumbv7m-nuttx-eabi",
+        "thumbv8m.base-nuttx-eabi",
+        "thumbv8m.main-nuttx-eabi",
+        "thumbv8m.main-nuttx-eabihf",
+    ] {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        let compiler = build.try_get_compiler().unwrap();
+        assert_eq!(
+            compiler.path(),
+            std::path::Path::new("arm-none-eabi-gcc"),
+            "{target}"
+        );
+        assert_eq!(
+            compiler.args().iter().any(|a| a == "-mfloat-abi=hard"),
+            target.ends_with("eabihf"),
+            "{target}"
+        );
+    }
+}
+
 /// An empty `CROSS_COMPILE` is no prefix: the `RUSTC_LINKER` fallback still
 /// applies, and the compiler isn't `-gcc`.
 #[test]
