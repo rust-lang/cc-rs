@@ -115,7 +115,7 @@ fn main() -> ExitCode {
     // Answer an ar version probe only if it can read the command file.
     if let [arg] = args {
         if let (Some(path), Some(stdout)) = (arg.strip_prefix('@'), env::var_os(STDOUT)) {
-            assert_eq!(std::fs::read(path).unwrap(), b"--version\n");
+            assert_eq!(std::fs::read(path).unwrap(), b"\\--version\n");
             print!("{}", stdout.to_string_lossy());
             return ExitCode::SUCCESS;
         }

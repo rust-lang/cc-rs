@@ -572,7 +572,7 @@ enum ProbeKind {
     FamilyDetection,
     /// Checking whether a compiler accepts a flag.
     FlagSupportCheck,
-    /// Working out whether an Android NDK ships `llvm-ar` under that name.
+    /// Detecting the Android NDK archiver or GNU ar response file support.
     ArDetection,
     /// Working out which C++ standard library a compiler uses.
     CppStdlibDetection,
@@ -822,7 +822,7 @@ pub(crate) trait CommandExt {
     /// Apply `Build::env` to an `is_flag_supported` probe.
     fn set_flag_supported_env(&mut self, env: &EnvVars) -> &mut Self;
 
-    /// Apply the `Build`'s environment to the Android `llvm-ar` probe.
+    /// Apply the `Build`'s environment to an archiver probe.
     fn set_ar_detection_env(&mut self, env: &BuildEnv) -> &mut Self;
 
     /// Apply a compiler's environment to its C++ standard library probe.

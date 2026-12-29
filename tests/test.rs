@@ -2841,6 +2841,37 @@ fn gnu_ar_uses_one_response_file_for_large_mingw_archives() {
 }
 
 #[test]
+#[cfg(all(windows, target_env = "gnu", target_arch = "x86_64"))]
+fn native_gnu_ar_preserves_member_names_with_spaces() {
+    let _env = GlobalEnv::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let mut build = cc::Build::new();
+    build
+        .host("x86_64-pc-windows-gnu")
+        .target("x86_64-pc-windows-gnu")
+        .out_dir(temp.path())
+        .cargo_metadata(false);
+
+    // Exceed one batch even when the temporary directory has a short name.
+    let names: Vec<_> = (0..80)
+        .map(|i| format!("item {i:03} {}.o", "x".repeat(50)))
+        .collect();
+    let objects: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        })
+        .collect();
+    let archive = build.try_create_archive("foo", &objects).unwrap();
+    let output = build.get_archiver().arg("t").arg(archive).output().unwrap();
+    assert!(output.status.success());
+    let listing = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(listing.lines().collect::<Vec<_>>(), names);
+}
+
+#[test]
 #[cfg(windows)]
 fn gnu_ar_batches_unknown_or_explicit_archivers() {
     const TARGET: &str = "x86_64-pc-windows-gnu";

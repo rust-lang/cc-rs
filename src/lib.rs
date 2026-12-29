@@ -4447,9 +4447,9 @@ impl Build {
         }
         let arg = format!("@{name}");
         let mut file = rsp.take_file()?;
-        // Check expansion of this exact path before touching the archive.
-        // Other ar implementations can use different quoting rules.
-        file.write_all(b"--version\n").ok()?;
+        // Check both expansion of this path and backslash escaping. The
+        // MSYS2 runtime can expand the file before GNU ar sees the escapes.
+        file.write_all(b"\\--version\n").ok()?;
         let output = Command::new("ar")
             .set_ar_detection_env(&self.env)
             .arg(&arg)
