@@ -4571,6 +4571,7 @@ fn nuttx_arm_gnu_toolchain() {
 fn rustc_linker_with_exe_suffix() {
     let mut test = Test::gnu();
     test.env.remove("CROSS_COMPILE");
+    test.env.set("TARGET", "aarch64-unknown-linux-gnu");
     test.shim("custom-gcc").shim("custom-ar");
     let bin = test.td.path();
     for linker in ["custom-gcc.exe", "custom-GCC.EXE", "custom-gcc"] {
@@ -4592,6 +4593,7 @@ fn rustc_linker_with_exe_suffix() {
 fn empty_cross_compile_falls_back_to_rustc_linker() {
     let mut test = Test::gnu();
     test.env.set("CROSS_COMPILE", "");
+    test.env.set("TARGET", "aarch64-unknown-linux-gnu");
     test.env.set("RUSTC_LINKER", "aarch64-linux-gnu-gcc");
     let mut build = test.gcc();
     build
@@ -4610,6 +4612,34 @@ fn empty_cross_compile_falls_back_to_rustc_linker() {
         .host("x86_64-unknown-linux-gnu");
     let compiler = build.try_get_compiler().unwrap();
     assert_ne!(compiler.path(), std::path::Path::new("-gcc"));
+}
+
+/// `RUSTC_LINKER` is the linker for Cargo's `TARGET`, so its prefix isn't used
+/// for another target set with `Build::target`. `CROSS_COMPILE` still is.
+#[test]
+fn rustc_linker_prefix_is_for_cargo_target() {
+    let mut test = Test::gnu();
+    // The prefix is only used for the archiver if it runs.
+    test.shim("custom-ar");
+    test.env.set("PATH", test.td.path());
+    test.env.set("TARGET", "aarch64-unknown-linux-gnu");
+    test.env.set("RUSTC_LINKER", "custom-gcc");
+    let tools = |test: &Test, target: &str| {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        let compiler = build.get_compiler().path().to_owned();
+        let archiver = std::path::PathBuf::from(build.get_archiver().get_program());
+        (compiler, archiver)
+    };
+    let custom = ("custom-gcc".into(), "custom-ar".into());
+
+    assert_eq!(tools(&test, "aarch64-unknown-linux-gnu"), custom);
+    let (compiler, archiver) = tools(&test, "thumbv7em-none-eabihf");
+    assert_eq!(compiler, std::path::Path::new("arm-none-eabi-gcc"));
+    assert_ne!(archiver, custom.1);
+
+    test.env.set("CROSS_COMPILE", "custom-");
+    assert_eq!(tools(&test, "thumbv7em-none-eabihf"), custom);
 }
 
 /// For a cross target, cc runs `<prefix>-ar --version` to pick the archiver,
