@@ -456,7 +456,7 @@ mod impl_ {
     impl Sdk {
         fn find_tool(&self, tool: &str) -> Option<PathBuf> {
             self.path.iter().map(|p| p.join(tool)).find_map(|mut p| {
-                (p.exists() || (p.set_extension(env::consts::EXE_SUFFIX) && p.exists()))
+                (p.exists() || (p.set_extension(env::consts::EXE_EXTENSION) && p.exists()))
                     .then_some(p)
             })
         }
@@ -1365,6 +1365,19 @@ mod impl_ {
                 AARCH64 => "arm64",
                 _ => panic!("Unsupported host architecture: {}", host_arch_value),
             }
+        }
+
+        #[test]
+        fn test_find_sdk_tool_without_extension() {
+            // Use the test executable as a stand-in for a tool in the SDK bin directory.
+            let exe = env::current_exe().unwrap();
+            let sdk = Sdk {
+                path: vec![exe.parent().unwrap().to_owned()],
+                ..Sdk::default()
+            };
+
+            let name = exe.file_stem().unwrap().to_str().unwrap();
+            assert_eq!(sdk.find_tool(name), Some(exe));
         }
 
         #[test]
