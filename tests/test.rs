@@ -4564,6 +4564,28 @@ fn nuttx_arm_gnu_toolchain() {
     }
 }
 
+/// A linker path supplied by Cargo can include the executable extension.
+/// Keep its directory and prefix for both the compiler and the archiver.
+#[cfg(windows)]
+#[test]
+fn rustc_linker_with_exe_suffix() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.shim("custom-gcc").shim("custom-ar");
+    let bin = test.td.path();
+    for linker in ["custom-gcc.exe", "custom-GCC.EXE", "custom-gcc"] {
+        test.env.set("RUSTC_LINKER", bin.join(linker));
+        let mut build = test.gcc();
+        build
+            .target("aarch64-unknown-linux-gnu")
+            .host("x86_64-pc-windows-gnu");
+        let compiler = build.try_get_compiler().unwrap();
+        assert_eq!(compiler.path(), bin.join("custom-gcc"), "{linker}");
+        let archiver = build.try_get_archiver().unwrap();
+        assert_eq!(archiver.get_program(), bin.join("custom-ar"), "{linker}");
+    }
+}
+
 /// An empty `CROSS_COMPILE` is no prefix: the `RUSTC_LINKER` fallback still
 /// applies, and the compiler isn't `-gcc`.
 #[test]

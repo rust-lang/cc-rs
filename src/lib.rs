@@ -127,7 +127,7 @@
 //!   `RANLIB` isn't set, `cc` names that tool for many targets with a prefix,
 //!   such as `arm-linux-gnueabi-gcc`. This variable sets that prefix, for
 //!   example `arm-linux-gnueabi-`. If it isn't set, a `RUSTC_LINKER` from Cargo
-//!   that ends in `-gcc` gives the prefix instead.
+//!   that ends in `-gcc` (or `-gcc.exe` on Windows) gives the prefix instead.
 //! * `CRATE_CC_NO_DEFAULTS` - the default compiler flags may cause conflicts in
 //!   some cross compiling scenarios. Setting this variable
 //!   will disable the generation of default compiler
@@ -5693,10 +5693,14 @@ impl Build {
             .or_else(|| {
                 // Put aside RUSTC_LINKER's prefix to be used as second choice, after CROSS_COMPILE
                 self.get_cargo_env("RUSTC_LINKER").and_then(|var| {
-                    var.to_string_lossy()
-                        .strip_suffix("-gcc")
-                        .map(str::to_string)
-                        .map(Cow::Owned)
+                    let linker = var.to_string_lossy();
+                    let (prefix, tool) = linker.rsplit_once('-')?;
+                    let is_gcc = if cfg!(windows) {
+                        tool.eq_ignore_ascii_case("gcc") || tool.eq_ignore_ascii_case("gcc.exe")
+                    } else {
+                        tool == "gcc"
+                    };
+                    is_gcc.then(|| Cow::Owned(prefix.to_owned()))
                 })
             })
             .or_else(|| {
