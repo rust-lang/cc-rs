@@ -229,7 +229,7 @@ impl StderrForwarder {
         };
         match self.failure_hint {
             Some(FailureHint::MissingHeader) => self.cargo_output.print_warning(&format_args!(
-                "when cross-compiling for {target}, check that the target C library headers are available and that the compiler's sysroot and include paths point to them; selecting a target does not supply its headers"
+                "when cross-compiling for {target}, check that the target C library headers are available and that the compiler's sysroot and include paths point to them. Even a complete sysroot may not provide this header"
             )),
             Some(FailureHint::ArmOption) => self.cargo_output.print_warning(&format_args!(
                 "when cross-compiling for {target}, check that the selected C or C++ compiler targets 32-bit Arm. A host compiler may not recognize Arm options"

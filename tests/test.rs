@@ -6116,6 +6116,7 @@ fn check_missing_header_hint(driver: &str, message: &str) {
         if expected {
             assert!(hints[0].1.contains(target));
             assert!(hints[0].1.contains("target C library headers"));
+            assert!(hints[0].1.contains("sysroot may not provide this header"));
             assert!(
                 log.iter()
                     .any(|(general, text)| !general && text.contains(diagnostic.trim_end())),
