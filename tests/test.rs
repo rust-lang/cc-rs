@@ -1789,28 +1789,35 @@ fn clang_apple_visionos() {
 #[cfg(target_os = "macos")]
 #[test]
 fn apple_sdkroot_wrong() {
-    let output = GlobalEnv::output(std::process::Command::new("xcrun").args([
-        "--show-sdk-path",
-        "--sdk",
-        "iphoneos",
-    ]));
-    if !output.status.success() {
-        return;
+    for (target, sdk, wrong_platform) in [
+        ("aarch64-apple-ios", "iphoneos", "MacOSX.platform"),
+        ("aarch64-apple-ios-macabi", "macosx", "iPhoneOS.platform"),
+    ] {
+        let output = GlobalEnv::output(std::process::Command::new("xcrun").args([
+            "--show-sdk-path",
+            "--sdk",
+            sdk,
+        ]));
+        if !output.status.success() {
+            continue;
+        }
+
+        let test = Test::clang();
+        // The folder has to exist, cc ignores any other `SDKROOT` anyway.
+        let wrong_sdkroot = test.td.path().join(wrong_platform);
+        std::fs::create_dir(&wrong_sdkroot).unwrap();
+        test.gcc()
+            .env("SDKROOT", &wrong_sdkroot)
+            .target(target)
+            .file("foo.c")
+            .compile("foo");
+
+        dbg!(test.cmd(0).args);
+
+        test.cmd(0)
+            .must_have(core::str::from_utf8(&output.stdout).unwrap().trim());
+        test.cmd(0).must_not_have(&wrong_sdkroot);
     }
-
-    let wrong_sdkroot = "/Library/Developer/CommandLineTools/SDKs/MacOSX.platform";
-    let test = Test::clang();
-    test.gcc()
-        .env("SDKROOT", wrong_sdkroot)
-        .target("aarch64-apple-ios")
-        .file("foo.c")
-        .compile("foo");
-
-    dbg!(test.cmd(0).args);
-
-    test.cmd(0)
-        .must_have(core::str::from_utf8(&output.stdout).unwrap().trim());
-    test.cmd(0).must_not_have(wrong_sdkroot);
 }
 
 #[test]

@@ -6179,9 +6179,17 @@ impl Build {
                     if does_sdkroot_contain(&["iPhoneSimulator.platform", "MacOSX.platform"]) => {}
                 "iphonesimulator"
                     if does_sdkroot_contain(&["iPhoneOS.platform", "MacOSX.platform"]) => {}
-                "macosx10.15"
-                    if does_sdkroot_contain(&["iPhoneOS.platform", "iPhoneSimulator.platform"]) => {
-                }
+                "macosx"
+                    if does_sdkroot_contain(&[
+                        "iPhoneOS.platform",
+                        "iPhoneSimulator.platform",
+                        "AppleTVOS.platform",
+                        "AppleTVSimulator.platform",
+                        "WatchOS.platform",
+                        "WatchSimulator.platform",
+                        "XROS.platform",
+                        "XRSimulator.platform",
+                    ]) => {}
                 "watchos"
                     if does_sdkroot_contain(&["WatchSimulator.platform", "MacOSX.platform"]) => {}
                 "watchsimulator"
