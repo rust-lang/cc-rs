@@ -824,6 +824,47 @@ fn msvc_flag_if_supported_without_out_dir_object_has_extension() {
     );
 }
 
+#[test]
+fn compiler_family_probes() {
+    for (markers, accepts_help, debug, probes) in [
+        (r#""gcc""#, false, false, 1),
+        (r#""clang" "gcc""#, false, false, 3),
+        (r#""clang""#, true, false, 2),
+        (r#""clang" "gcc""#, true, false, 3),
+        (r#""clang" "gcc""#, true, true, 2),
+    ] {
+        let mut test = Test::gnu();
+        test.collect_family_detection_probes();
+        let mut build = test.gcc();
+        build
+            .compiler("cc")
+            .cargo_debug(debug)
+            .env("CC_SHIM_STDOUT_FOR_FAMILY_DETECTION", markers);
+        if !accepts_help {
+            build.env("CC_SHIM_FAIL_IF_ARG", "-?");
+        }
+
+        let tool = build.try_get_compiler().unwrap();
+        if accepts_help {
+            // A successful -? takes precedence even if we also ran --version.
+            assert!(tool.is_like_clang_cl());
+        } else if markers.contains("clang") {
+            assert!(tool.is_like_clang());
+        } else {
+            assert!(tool.is_like_gnu());
+        }
+        assert_eq!(test.family_detection_probes_must_run("cc"), probes);
+        test.get_family_detection_probes(0).must_have("-E");
+        if probes == 3 {
+            // Either child may record its arguments first.
+            let mut args = test.get_family_detection_probes(1).args;
+            args.extend(test.get_family_detection_probes(2).args);
+            args.sort();
+            assert_eq!(args, ["--version", "-?"]);
+        }
+    }
+}
+
 /// cc's own probing invocations run in the environment `Build::env` sets up,
 /// and record only the class of probe a test asks for by name.
 /// <https://github.com/rust-lang/cc-rs/issues/1859>
@@ -1662,7 +1703,8 @@ fn clang_apple_mac_catalyst() {
     let sdkroot = core::str::from_utf8(&output.stdout).unwrap().trim();
 
     let test = Test::clang();
-    test.gcc()
+    let mut build = test.gcc();
+    build
         .target("aarch64-apple-ios-macabi")
         .env("IPHONEOS_DEPLOYMENT_TARGET", "15.0")
         .file("foo.c")
@@ -1681,10 +1723,18 @@ fn clang_apple_mac_catalyst() {
         "-iframework",
         &format!("{sdkroot}/System/iOSSupport/System/Library/Frameworks"),
     );
-    execution.must_have(format!("-L{sdkroot}/System/iOSSupport/usr/lib"));
     execution.must_have(format!(
         "-F{sdkroot}/System/iOSSupport/System/Library/Frameworks"
     ));
+
+    // Only for linking. Clang warns about it when it compiles.
+    let lib_dir = format!("-L{sdkroot}/System/iOSSupport/usr/lib");
+    execution.must_not_have(&lib_dir);
+    // The shim cannot preprocess, but it records the command.
+    build.try_expand().unwrap_err();
+    test.cmd(3).must_have("-E").must_not_have(&lib_dir);
+    let compiler = build.get_compiler();
+    assert!(compiler.args().iter().any(|arg| *arg == *lib_dir));
 }
 
 #[cfg(target_os = "macos")]
@@ -2506,6 +2556,7 @@ fn compiler_env_build(case: &str) {
         "off" => {
             build
                 .file("foo.c")
+                .flag_if_supported("-Wall")
                 .emit_rerun_if_env_changed(false)
                 .try_compile("foo")
                 .unwrap();
@@ -2693,8 +2744,14 @@ fn compiler_env_rerun_off() {
         return;
     }
     let name = "compiler_env_rerun_off";
-    assert_compiler_env(name, "off", &[]);
+    // Not a single line, or Cargo stops watching the package's files (#765).
+    assert_eq!(compiler_env_rerun_lines(name, "off"), [""; 0]);
     assert_compiler_env(name, "off-clones", &[GCC_AND_CLANG_ENV, GCC_ENV]);
+    let lines = compiler_env_rerun_lines(name, "off-clones");
+    assert!(
+        lines.iter().any(|line| line == "CC_ENABLE_DEBUG_OUTPUT"),
+        "{lines:?}"
+    );
 }
 
 /// Each `cargo:rerun-if-env-changed` line is printed once per `Build`, even
@@ -2752,6 +2809,87 @@ fn gnu_ar_batch_length_follows_the_host() {
             .must_have("cqD")
             .must_have(&objects[0])
             .must_have(&objects[1]);
+        test.cmd(2).must_have("sD");
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn gnu_ar_uses_one_response_file_for_large_mingw_archives() {
+    const TARGET: &str = "x86_64-pc-windows-gnu";
+    let objects = ["a".repeat(2300), "b".repeat(2300)];
+    let mut test = Test::gnu();
+    test.collect_ar_detection_probes();
+    let mut build = test.gcc();
+    build.target(TARGET).host(TARGET);
+    build.env(
+        "CC_SHIM_STDOUT_FOR_AR_DETECTION",
+        "GNU ar (GNU Binutils) 2.43",
+    );
+    build.try_create_archive("foo", &objects).unwrap();
+
+    if test.td.path().to_string_lossy().is_ascii() {
+        let probe = test.get_ar_detection_probes(0);
+        let path = probe.args[0].strip_prefix('@').unwrap();
+        test.cmd(0).must_have("cqD").must_have(&probe.args[0]);
+        test.cmd(1).must_have("sD");
+        assert!(!std::path::Path::new(path).exists());
+    } else {
+        test.cmd(0).must_have(&objects[0]);
+        test.cmd(1).must_have(&objects[1]);
+    }
+}
+
+#[test]
+#[cfg(all(windows, target_env = "gnu", target_arch = "x86_64"))]
+fn native_gnu_ar_preserves_member_names_with_spaces() {
+    let _env = GlobalEnv::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let mut build = cc::Build::new();
+    build
+        .host("x86_64-pc-windows-gnu")
+        .target("x86_64-pc-windows-gnu")
+        .out_dir(temp.path())
+        .cargo_metadata(false);
+
+    // Exceed one batch even when the temporary directory has a short name.
+    let names: Vec<_> = (0..80)
+        .map(|i| format!("item {i:03} {}.o", "x".repeat(50)))
+        .collect();
+    let objects: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        })
+        .collect();
+    let archive = build.try_create_archive("foo", &objects).unwrap();
+    let output = build.get_archiver().arg("t").arg(archive).output().unwrap();
+    assert!(output.status.success());
+    let listing = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(listing.lines().collect::<Vec<_>>(), names);
+}
+
+#[test]
+#[cfg(windows)]
+fn gnu_ar_batches_unknown_or_explicit_archivers() {
+    const TARGET: &str = "x86_64-pc-windows-gnu";
+    let objects = ["a".repeat(2300), "b".repeat(2300)];
+    for explicit in [false, true] {
+        let test = Test::gnu();
+        let mut build = test.gcc();
+        build.target(TARGET).host(TARGET);
+        if explicit {
+            build.archiver("ar");
+            build.env(
+                "CC_SHIM_STDOUT_FOR_AR_DETECTION",
+                "GNU ar (GNU Binutils) 2.43",
+            );
+        }
+        build.try_create_archive("foo", &objects).unwrap();
+        test.cmd(0).must_have("cqD").must_have(&objects[0]);
+        test.cmd(1).must_have("cqD").must_have(&objects[1]);
         test.cmd(2).must_have("sD");
     }
 }
@@ -2953,6 +3091,9 @@ fn compiler_stderr_forwarded_once_per_line() {
                     "--exact",
                     "compiler_stderr_forwarded_once_per_line",
                     "--nocapture",
+                    // With one test thread, libtest would prefix the first cargo: line
+                    // with "test <name> ... " and make it look like a joined line.
+                    "--quiet",
                 ]),
         );
         assert!(output.status.success(), "subprocess failed: {:?}", output);
@@ -4336,6 +4477,116 @@ fn env_snapshot_reaches_flag_support_probe() {
         .must_not_have("-Dset_after_first_read");
 }
 
+#[test]
+fn riscv_espidf_gnu_toolchain() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.remove("RUSTC_LINKER");
+    test.shim("riscv32-esp-elf-gcc");
+    test.env.set("PATH", test.td.path());
+
+    for (target, abi) in [
+        ("riscv32imc-esp-espidf", "-mabi=ilp32"),
+        ("riscv32imac-esp-espidf", "-mabi=ilp32"),
+        ("riscv32imafc-esp-espidf", "-mabi=ilp32f"),
+    ] {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        let compiler = build.try_get_compiler().unwrap();
+        assert_eq!(
+            compiler.path(),
+            std::path::Path::new("riscv32-esp-elf-gcc"),
+            "{target}"
+        );
+        assert!(compiler.args().iter().any(|a| a == abi), "{target}");
+    }
+}
+
+#[test]
+fn riscv_bare_metal_gnu_prefixes() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.remove("RUSTC_LINKER");
+    let gcc32 = "riscv32-unknown-elf-gcc";
+    let gcc64 = "riscv64-unknown-elf-gcc";
+    test.shim(gcc32).shim(gcc64);
+    test.env.set("PATH", test.td.path());
+
+    for (target, compiler, abi) in [
+        ("riscv32e-unknown-none-elf", gcc32, "-mabi=ilp32e"),
+        ("riscv32em-unknown-none-elf", gcc32, "-mabi=ilp32e"),
+        ("riscv32emc-unknown-none-elf", gcc32, "-mabi=ilp32e"),
+        ("riscv32ima-unknown-none-elf", gcc32, "-mabi=ilp32"),
+        ("riscv64im-unknown-none-elf", gcc64, "-mabi=lp64"),
+    ] {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        let tool = build.try_get_compiler().unwrap();
+        assert_eq!(tool.path(), std::path::Path::new(compiler), "{target}");
+        assert!(tool.args().iter().any(|a| a == abi), "{target}");
+    }
+}
+
+#[test]
+fn nuttx_arm_gnu_toolchain() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.remove("RUSTC_LINKER");
+    test.shim("arm-none-eabi-gcc");
+    test.env.set("PATH", test.td.path());
+
+    for target in [
+        "armv7a-nuttx-eabi",
+        "armv7a-nuttx-eabihf",
+        "thumbv6m-nuttx-eabi",
+        "thumbv7a-nuttx-eabi",
+        "thumbv7a-nuttx-eabihf",
+        "thumbv7em-nuttx-eabi",
+        "thumbv7em-nuttx-eabihf",
+        "thumbv7m-nuttx-eabi",
+        "thumbv8m.base-nuttx-eabi",
+        "thumbv8m.main-nuttx-eabi",
+        "thumbv8m.main-nuttx-eabihf",
+    ] {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        let compiler = build.try_get_compiler().unwrap();
+        assert_eq!(
+            compiler.path(),
+            std::path::Path::new("arm-none-eabi-gcc"),
+            "{target}"
+        );
+        assert_eq!(
+            compiler.args().iter().any(|a| a == "-mfloat-abi=hard"),
+            target.ends_with("eabihf"),
+            "{target}"
+        );
+    }
+}
+
+/// A linker path supplied by Cargo can include the executable extension.
+/// Keep its directory and prefix for both the compiler and the archiver.
+#[cfg(windows)]
+#[test]
+fn rustc_linker_with_exe_suffix() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.set("TARGET", "aarch64-unknown-linux-gnu");
+    test.shim("custom-gcc").shim("custom-ar");
+    let bin = test.td.path();
+    for linker in ["custom-gcc.exe", "custom-GCC.EXE", "custom-gcc"] {
+        test.env.set("RUSTC_LINKER", bin.join(linker));
+        let mut build = test.gcc();
+        build
+            .target("aarch64-unknown-linux-gnu")
+            .host("x86_64-pc-windows-gnu");
+        let compiler = build.try_get_compiler().unwrap();
+        assert_eq!(compiler.path(), bin.join("custom-gcc"), "{linker}");
+        let archiver = build.try_get_archiver().unwrap();
+        assert_eq!(archiver.get_program(), bin.join("custom-ar"), "{linker}");
+    }
+}
+
 /// An empty `CROSS_COMPILE` is no prefix: the `RUSTC_LINKER` fallback still
 /// applies, and the compiler isn't `-gcc`.
 #[test]
@@ -5254,6 +5505,28 @@ fn create_archive_respects_cc_force_disable() {
 }
 
 #[test]
+fn cuda_link_steps_return_compiler_errors() {
+    let test = Test::gnu();
+    let mut build = cargo_build(&test);
+    // Leave OPT_LEVEL unset so compiler selection fails before running nvcc.
+    let target = "x86_64-unknown-linux-gnu";
+    build
+        .set_envs_snapshot([("HOST", target), ("TARGET", target)])
+        .archiver(test.td.path().join("ar"))
+        .cuda(true)
+        .file("foo.cu");
+
+    let err = cc::try_emit_link_directives(&build, "out/libfoo.a").unwrap_err();
+    assert!(err.to_string().contains("OPT_LEVEL"), "{err}");
+
+    // With no objects to archive, the first command would be the device link.
+    let err = build
+        .try_create_archive("foo", std::iter::empty::<&str>())
+        .unwrap_err();
+    assert!(err.to_string().contains("OPT_LEVEL"), "{err}");
+}
+
+#[test]
 fn emit_link_directives_checks_its_arguments() {
     {
         let test = Test::gnu();
@@ -5728,28 +6001,35 @@ fn build_env_last_value_wins() {
     test.cmd(0).must_have("-mmacosx-version-min=12.0");
 }
 
-/// Cross-compilation advice follows a failed Clang standard-header include,
+#[derive(Default)]
+struct CrossCompileLog(std::sync::Mutex<Vec<(bool, String)>>);
+
+impl cc::BuildMessageLogger for CrossCompileLog {
+    fn log(
+        &self,
+        kind: cc::BuildMessageKind,
+        message: cc::BuildMessage<'_>,
+        _: &dyn std::any::Any,
+    ) {
+        self.0.lock().unwrap().push((
+            matches!(kind, cc::BuildMessageKind::GeneralWarning),
+            message.to_string(),
+        ));
+    }
+}
+
+/// Cross-compilation advice follows a failed standard-header include,
 /// without blaming ordinary source errors or leaking between child commands.
 #[test]
 fn cross_compile_missing_header_hint() {
-    use cc::{BuildMessage, BuildMessageKind, BuildMessageLogger};
-    use std::{
-        any::Any,
-        sync::{Arc, Mutex},
-    };
+    check_missing_header_hint("clang", "'stdio.h' file not found");
+    check_missing_header_hint("cc", "stdio.h: No such file or directory");
+}
 
-    #[derive(Default)]
-    struct Messages(Mutex<Vec<(bool, String)>>);
-    impl BuildMessageLogger for Messages {
-        fn log(&self, kind: BuildMessageKind, message: BuildMessage<'_>, _: &dyn Any) {
-            self.0.lock().unwrap().push((
-                matches!(kind, BuildMessageKind::GeneralWarning),
-                message.to_string(),
-            ));
-        }
-    }
+fn check_missing_header_hint(driver: &str, message: &str) {
+    use std::sync::Arc;
     let diagnostic = format!(
-        "{}:1:10: fatal error: 'stdio.h' file not found\r\n",
+        "{}:1:10: fatal error: {message}\r\n",
         "long-path/".repeat(30)
     );
     for mode in [
@@ -5757,6 +6037,7 @@ fn cross_compile_missing_header_hint() {
         "gnu-header",
         "sys-header",
         "asm-header",
+        "arm",
         "prefix-only",
         "near-prefix",
         "absolute-header",
@@ -5769,32 +6050,34 @@ fn cross_compile_missing_header_hint() {
         "project-header",
         "syntax",
         "source-excerpt",
-        "gnu",
+        "other-compiler",
         "warnings-disabled",
         "probe",
         "archive",
         "mixed",
     ] {
-        let test = if mode == "gnu" {
+        let driver = match (mode, driver) {
+            ("other-compiler", "clang") => "cc",
+            ("other-compiler", _) => "clang",
+            _ => driver,
+        };
+        let test = if driver == "cc" {
             Test::gnu()
         } else {
             Test::clang()
         };
-        let messages = Arc::new(Messages::default());
+        let target = match mode {
+            "native" => "x86_64-unknown-linux-gnu",
+            "arm" => "armv7-unknown-linux-gnueabihf",
+            _ => "aarch64-unknown-linux-gnu",
+        };
+        let messages = Arc::new(CrossCompileLog::default());
         let mut build = test.gcc();
         build
-            .compiler(
-                test.td
-                    .path()
-                    .join(if mode == "gnu" { "cc" } else { "clang" }),
-            )
+            .compiler(test.td.path().join(driver))
             .archiver(test.td.path().join("ar"))
             .host("x86_64-unknown-linux-gnu")
-            .target(if mode == "native" {
-                "x86_64-unknown-linux-gnu"
-            } else {
-                "aarch64-unknown-linux-gnu"
-            })
+            .target(target)
             .file("bad.c")
             .cargo_metadata(false)
             .cargo_warnings(mode != "warnings-disabled")
@@ -5815,9 +6098,7 @@ fn cross_compile_missing_header_hint() {
         let text = match mode {
             "project-header" => diagnostic.replace("stdio.h", "project.h"),
             "syntax" => "bad.c:1:10: error: expected expression\n".to_owned(),
-            "source-excerpt" => {
-                "    1 | // example.c:1:10: fatal error: 'stdio.h' file not found\n".to_owned()
-            }
+            "source-excerpt" => format!("    1 | // {diagnostic}"),
             "unterminated" => diagnostic.trim_end().to_owned(),
             _ => diagnostic.clone(),
         };
@@ -5881,15 +6162,90 @@ fn cross_compile_missing_header_hint() {
                 | "gnu-header"
                 | "sys-header"
                 | "asm-header"
+                | "arm"
         );
         assert_eq!(hints.len(), usize::from(expected), "{mode}: {log:?}");
         if expected {
-            assert!(hints[0].1.contains("aarch64-unknown-linux-gnu"));
+            assert!(hints[0].1.contains(target));
+            assert!(hints[0].1.contains("target C library headers"));
+            assert!(hints[0].1.contains("sysroot may not provide this header"));
             assert!(
-                log.iter().any(|(general, text)| !general
-                    && text.contains(&format!("fatal error: '{header}' file not found"))),
+                log.iter()
+                    .any(|(general, text)| !general && text.contains(diagnostic.trim_end())),
                 "{mode}: original diagnostic lost"
             );
+        }
+    }
+}
+
+#[test]
+fn cross_compile_gnu_arm_hint() {
+    use std::sync::Arc;
+
+    let host = "x86_64-unknown-linux-gnu";
+    let arm = "armv7-unknown-linux-gnueabihf";
+    let hard = "cc.exe: error: unrecognized command-line option '-mfloat-abi=hard'";
+    let thumb = "gcc: error: unrecognized command-line option '-mthumb'";
+    let both = format!("{thumb}\r\n{hard}\r\n");
+    for (mode, target, diagnostic, expected) in [
+        ("unterminated", arm, hard, true),
+        ("thumb", "thumbv7m-none-eabi", thumb, true),
+        ("multiple", "thumbv7em-none-eabihf", &both, true),
+        ("native", arm, hard, false),
+        ("other-target", "aarch64-unknown-linux-gnu", hard, false),
+        ("clang", arm, hard, false),
+        ("absent-flag", arm, thumb, false),
+        ("probe", arm, hard, false),
+        ("success", arm, hard, false),
+    ] {
+        let (test, driver) = if mode == "clang" {
+            (Test::clang(), "clang")
+        } else {
+            (Test::gnu(), "cc")
+        };
+        let messages = Arc::new(CrossCompileLog::default());
+        let mut build = test.gcc();
+        build
+            .compiler(test.td.path().join(driver))
+            .host(if mode == "native" { arm } else { host })
+            .target(target)
+            .cargo_metadata(false)
+            .cargo_warnings(false)
+            .message_logger(Some(messages.clone()))
+            .file("bad.c")
+            .file("other.c")
+            .env("CC_SHIM_FAILURE_STDERR", diagnostic);
+        if mode == "other-target" || mode == "clang" {
+            build.flag("-mfloat-abi=hard");
+        }
+        if mode == "probe" {
+            build.env("CC_SHIM_FAIL_IF_ARG", "-mfloat-abi=hard");
+            assert!(!build.is_flag_supported("-mfloat-abi=hard").unwrap());
+        } else if mode == "success" {
+            build.env(
+                "CC_SHIM_STDERR",
+                "error: unrecognized command-line option '-mfloat-abi=hard'",
+            );
+            build.try_compile_intermediates().unwrap();
+        } else {
+            build.env("CC_SHIM_FAIL_IF_ARG", "bad.c");
+            assert!(build.try_compile_intermediates().is_err());
+        }
+        let log = messages.0.lock().unwrap();
+        let hints: Vec<_> = log
+            .iter()
+            .filter(|(general, text)| *general && text.starts_with("when cross-compiling for "))
+            .collect();
+        assert_eq!(hints.len(), usize::from(expected), "{mode}: {log:?}");
+        if expected {
+            assert!(hints[0].1.contains(target));
+            assert!(hints[0].1.contains("32-bit Arm"));
+            for line in diagnostic.lines() {
+                assert!(
+                    log.iter().any(|(general, text)| !general && text == line),
+                    "{mode}: lost diagnostic {line}"
+                );
+            }
         }
     }
 }

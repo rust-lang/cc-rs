@@ -25,6 +25,8 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) struct CargoOutput {
     pub(crate) metadata: bool,
+    /// Whether to print `cargo:rerun-if-env-changed` lines, if `metadata` is on.
+    pub(crate) rerun_if_env_changed: bool,
     pub(crate) warnings: bool,
     pub(crate) debug: bool,
     pub(crate) output: OutputKind,
@@ -32,8 +34,19 @@ pub(crate) struct CargoOutput {
     /// Whether the command only detects something, so cc recovers when it
     /// fails. Passed to the logger with a failed command.
     is_detection_cmd: bool,
-    pub(crate) cross_compile_target: Option<Arc<str>>,
+    pub(crate) cross_compile_target: Option<(Arc<str>, CrossCompiler)>,
     checked_dbg_var: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CrossCompiler {
+    Clang,
+    Gnu { arm: bool },
+}
+
+enum FailureHint {
+    MissingHeader,
+    ArmOption,
 }
 
 /// Different strategies for handling compiler output (to stdout)
@@ -52,6 +65,7 @@ impl CargoOutput {
         #[allow(clippy::disallowed_methods)]
         Self {
             metadata: true,
+            rerun_if_env_changed: true,
             warnings: true,
             output: OutputKind::Forward,
             debug: match std::env::var_os("CC_ENABLE_DEBUG_OUTPUT") {
@@ -147,6 +161,7 @@ impl CargoOutput {
 
     pub(crate) fn print_debug(&self, arg: &dyn Display) {
         if self.metadata
+            && self.rerun_if_env_changed
             && self
                 .checked_dbg_var
                 .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
@@ -185,7 +200,7 @@ pub(crate) struct StderrForwarder {
     bytes_available_failed: bool,
     /// number of bytes buffered in inner
     bytes_buffered: usize,
-    missing_target_header: bool,
+    failure_hint: Option<FailureHint>,
 }
 
 const MIN_BUFFER_CAPACITY: usize = 100;
@@ -199,7 +214,7 @@ impl StderrForwarder {
                 .map(|stderr| (stderr, Vec::with_capacity(MIN_BUFFER_CAPACITY))),
             cargo_output: cargo_output.clone(),
             bytes_buffered: 0,
-            missing_target_header: false,
+            failure_hint: None,
             #[cfg(feature = "parallel")]
             is_non_blocking: false,
             #[cfg(feature = "parallel")]
@@ -207,14 +222,19 @@ impl StderrForwarder {
         }
     }
 
-    /// Suggest checking target headers only after a real compilation fails.
+    /// Report at most one hint for a failed compilation, even if several options were rejected.
     pub(crate) fn print_failure_hint(&self) {
-        if self.missing_target_header {
-            if let Some(target) = &self.cargo_output.cross_compile_target {
-                self.cargo_output.print_warning(&format_args!(
-                    "when cross-compiling for {target}, check that the target C library headers are available and that the compiler's sysroot and include paths point to them; selecting a target does not supply its headers"
-                ));
-            }
+        let Some((target, _)) = &self.cargo_output.cross_compile_target else {
+            return;
+        };
+        match self.failure_hint {
+            Some(FailureHint::MissingHeader) => self.cargo_output.print_warning(&format_args!(
+                "when cross-compiling for {target}, check that the target C library headers are available and that the compiler's sysroot and include paths point to them. Even a complete sysroot may not provide this header"
+            )),
+            Some(FailureHint::ArmOption) => self.cargo_output.print_warning(&format_args!(
+                "when cross-compiling for {target}, check that the selected C or C++ compiler targets 32-bit Arm. A host compiler may not recognize Arm options"
+            )),
+            None => {}
         }
     }
 
@@ -227,6 +247,23 @@ impl StderrForwarder {
     pub(crate) fn forward_available(&mut self, cmd: &Command) -> bool {
         let Some((stderr, buffer)) = self.inner.as_mut() else {
             return true;
+        };
+
+        let mut forward = |line: &[u8]| {
+            if self.failure_hint.is_none() {
+                self.failure_hint = match self.cargo_output.cross_compile_target {
+                    Some((_, CrossCompiler::Gnu { arm: true }))
+                        if unrecognized_arm_option(line, cmd) =>
+                    {
+                        Some(FailureHint::ArmOption)
+                    }
+                    Some((_, compiler)) if missing_target_header(line, compiler) => {
+                        Some(FailureHint::MissingHeader)
+                    }
+                    _ => None,
+                };
+            }
+            self.cargo_output.forward_stderr_line(line, cmd);
         };
 
         loop {
@@ -251,11 +288,7 @@ impl StderrForwarder {
                         // On Windows, if we get an error then the pipe is broken, so flush
                         // the buffer and bail.
                         if self.bytes_buffered > 0 {
-                            self.missing_target_header |=
-                                self.cargo_output.cross_compile_target.is_some()
-                                    && missing_target_header(&buffer[..self.bytes_buffered]);
-                            self.cargo_output
-                                .forward_stderr_line(&buffer[..self.bytes_buffered], cmd);
+                            forward(&buffer[..self.bytes_buffered]);
                         }
                         self.inner = None;
                         break true;
@@ -295,10 +328,7 @@ impl StderrForwarder {
                         // Only forward complete lines, leave the rest in the buffer.
                         if let Some((b'\n', line)) = line.split_last() {
                             consumed += line.len() + 1;
-                            self.missing_target_header |=
-                                self.cargo_output.cross_compile_target.is_some()
-                                    && missing_target_header(line);
-                            self.cargo_output.forward_stderr_line(line, cmd);
+                            forward(line);
                         }
                     }
                     if consumed > 0 && consumed < self.bytes_buffered {
@@ -310,11 +340,7 @@ impl StderrForwarder {
                 res => {
                     // End of stream: flush remaining data and bail.
                     if self.bytes_buffered > 0 {
-                        self.missing_target_header |=
-                            self.cargo_output.cross_compile_target.is_some()
-                                && missing_target_header(&buffer[..self.bytes_buffered]);
-                        self.cargo_output
-                            .forward_stderr_line(&buffer[..self.bytes_buffered], cmd);
+                        forward(&buffer[..self.bytes_buffered]);
                     }
                     if let Err(err) = res {
                         self.cargo_output.print_warning(&format_args!(
@@ -353,25 +379,63 @@ impl StderrForwarder {
     }
 }
 
-// Recognize Clang diagnostics for standard headers, not source excerpts or
+// A host GCC can reject options that are specific to 32-bit Arm. Check the
+// driver diagnostic against the invocation so an unrelated option or a
+// diagnostic quoted in the source cannot trigger this advice.
+fn unrecognized_arm_option(line: &[u8], cmd: &Command) -> bool {
+    let Ok(line) = std::str::from_utf8(line) else {
+        return false;
+    };
+    let Some((driver, quoted)) = line
+        .split_once(": error: unrecognized command-line option ")
+        // GCC 9 and older write it without the hyphen.
+        .or_else(|| line.split_once(": error: unrecognized command line option "))
+    else {
+        return false;
+    };
+    if driver.is_empty() || driver.contains([':', '|']) || driver.contains(char::is_whitespace) {
+        return false;
+    }
+    // A suggestion can follow the option: `'-marm'; did you mean '-mabm'?`
+    let Some((option, _)) = quoted
+        .strip_prefix('\'')
+        .and_then(|s| s.split_once('\''))
+        .or_else(|| quoted.strip_prefix('‘').and_then(|s| s.split_once('’')))
+    else {
+        return false;
+    };
+    let is_arm_option = matches!(
+        option,
+        "-mthumb" | "-marm" | "-mfloat-abi=soft" | "-mfloat-abi=softfp" | "-mfloat-abi=hard"
+    ) || option.starts_with("-mfpu=");
+    is_arm_option && cmd.get_args().any(|arg| arg == option)
+}
+
+// Recognize Clang and GCC diagnostics for standard headers, not source excerpts or
 // arbitrary missing project headers. Other compiler formats need their own evidence.
-fn missing_target_header(line: &[u8]) -> bool {
+fn missing_target_header(line: &[u8], compiler: CrossCompiler) -> bool {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     let Ok(line) = std::str::from_utf8(line) else {
         return false;
     };
-    // Clang prints source excerpts as `    1 | source text`. A comment in
-    // that source can itself contain a diagnostic-looking location.
+    // Both compilers print source excerpts as `    1 | source text`. A source
+    // comment can itself contain a diagnostic-looking location.
     if let Some((prefix, _)) = line.split_once('|') {
         let prefix = prefix.trim();
         if !prefix.is_empty() && prefix.bytes().all(|c| c.is_ascii_digit()) {
             return false;
         }
     }
-    let Some((location, header)) = line.rsplit_once(": fatal error: '") else {
+    let Some((location, diagnostic)) = line.rsplit_once(": fatal error: ") else {
         return false;
     };
-    let Some(header) = header.strip_suffix("' file not found") else {
+    let header = match compiler {
+        CrossCompiler::Clang => diagnostic
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix("' file not found")),
+        CrossCompiler::Gnu { .. } => diagnostic.strip_suffix(": No such file or directory"),
+    };
+    let Some(header) = header else {
         return false;
     };
     let is_system_header = header == "stdio.h"
@@ -403,7 +467,7 @@ fn write_warning_to(mut stdout: impl Write, line: &[u8]) {
     let _ = stdout.write_all(b"\n");
 }
 
-fn wait_on_child(
+pub(crate) fn wait_on_child(
     cmd: &Command,
     child: &mut Child,
     cargo_output: &CargoOutput,
@@ -449,15 +513,12 @@ pub(crate) fn objects_from_files(
         fs::create_dir_all(dst)?;
     }
     for file in files {
-        let basename = file
-            .file_name()
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::InvalidArgument,
-                    "No file_name for object file path!",
-                )
-            })?
-            .to_string_lossy();
+        let basename = file.file_name().ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidArgument,
+                "No file_name for object file path!",
+            )
+        })?;
         let parent = file.parent().ok_or_else(|| {
             Error::new(
                 ErrorKind::InvalidArgument,
@@ -470,42 +531,38 @@ pub(crate) fn objects_from_files(
         // object files with the same filename in different subfolders.
         let mut hasher = hash_map::DefaultHasher::new();
 
-        // Make the dirname relative (if possible) to avoid full system paths influencing the sha
-        // and making the output system-dependent.
-        // Strips `root` from the start of `dirname`, if `root` is the source's
-        // directory or one of its parents. `Path::starts_with` compares whole
-        // components, so OUT_DIR=/t/out doesn't take in /t/out2. What is hashed
-        // is still the rest of the string, so a source under `root` keeps the
-        // object name it had.
-        let strip = |root: &OsStr| {
-            if !parent.starts_with(root) {
-                return None;
-            }
-            dirname
-                .strip_prefix(&*root.to_string_lossy())
-                .map(|rel| Cow::Owned(rel.to_owned()))
+        // Match whole components so OUT_DIR=/t/out doesn't take in /t/out2.
+        // Keep the string suffix (including any leading separator) as well as
+        // the native relative path so existing Unicode object names don't change.
+        let strip_env_root = |var: &str| {
+            let root = vars.get(OsStr::new(var))?.as_ref();
+            let relative = parent.strip_prefix(root).ok()?;
+            let suffix = dirname.strip_prefix(&*root.to_string_lossy())?;
+            Some((relative, suffix))
         };
         // Sources generated by a build script live under OUT_DIR, which is not under
         // CARGO_MANIFEST_DIR when the target dir is elsewhere, so OUT_DIR is tried first.
-        let strip_env_root = |var: &str| vars.get(OsStr::new(var)).and_then(|root| strip(root));
-        let (origin, dirname) = if let Some(rel) = strip_env_root("OUT_DIR") {
-            ("out_dir", rel)
-        } else if let Some(rel) = strip_env_root("CARGO_MANIFEST_DIR") {
-            ("manifest_dir", rel)
-        } else if let Some(rel) = source_root.and_then(|root| {
-            // Component-aware matching, so `external-other` doesn't match `external`.
-            let rel = file.parent()?.strip_prefix(root).ok()?;
-            Some(Cow::Owned(rel.to_string_lossy().into_owned()))
-        }) {
-            ("source_root", rel)
+        let (origin, relative, dirname) = if let Some((rel, suffix)) = strip_env_root("OUT_DIR") {
+            ("out_dir", rel, Cow::Borrowed(suffix))
+        } else if let Some((rel, suffix)) = strip_env_root("CARGO_MANIFEST_DIR") {
+            ("manifest_dir", rel, Cow::Borrowed(suffix))
+        } else if let Some(rel) = source_root.and_then(|root| parent.strip_prefix(root).ok()) {
+            ("source_root", rel, rel.to_string_lossy())
         } else {
-            ("absolute", dirname)
+            ("absolute", parent, dirname)
         };
         origin.hash(&mut hasher);
         dirname.hash(&mut hasher);
         if let Some(extension) = file.extension() {
             extension.to_string_lossy().hash(&mut hasher);
         }
+        // Different native paths can have the same lossy spelling. Include the
+        // original components in that case, still excluding the checkout root.
+        if relative.to_str().is_none() || basename.to_str().is_none() {
+            relative.as_os_str().hash(&mut hasher);
+            basename.hash(&mut hasher);
+        }
+        let basename = basename.to_string_lossy();
         let obj = dst
             .join(format!("{:016x}-{}", hasher.finish(), basename))
             .with_extension("o");
@@ -529,7 +586,7 @@ enum ProbeKind {
     FamilyDetection,
     /// Checking whether a compiler accepts a flag.
     FlagSupportCheck,
-    /// Working out whether an Android NDK ships `llvm-ar` under that name.
+    /// Detecting the Android NDK archiver or GNU ar response file support.
     ArDetection,
     /// Working out which C++ standard library a compiler uses.
     CppStdlibDetection,
@@ -779,7 +836,7 @@ pub(crate) trait CommandExt {
     /// Apply `Build::env` to an `is_flag_supported` probe.
     fn set_flag_supported_env(&mut self, env: &EnvVars) -> &mut Self;
 
-    /// Apply the `Build`'s environment to the Android `llvm-ar` probe.
+    /// Apply the `Build`'s environment to an archiver probe.
     fn set_ar_detection_env(&mut self, env: &BuildEnv) -> &mut Self;
 
     /// Apply a compiler's environment to its C++ standard library probe.
@@ -813,6 +870,47 @@ impl CommandExt for Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arm_option_diagnostic_requires_a_driver_error_and_an_actual_argument() {
+        let mut cmd = Command::new("gcc");
+        cmd.args([
+            "-mthumb",
+            "-marm",
+            "-mfloat-abi=softfp",
+            "-mfloat-abi=soft",
+            "-mfpu=vfp",
+            "-march=armv7-a",
+            "-mtypo",
+        ]);
+        for (driver, option, expected) in [
+            ("cc.exe", "'-mthumb'\r", true),
+            ("gcc-14", "'-marm'", true),
+            ("c++", "'-mfloat-abi=soft'", true),
+            ("x86_64-linux-gnu-g++", "‘-mfloat-abi=softfp’", true),
+            ("gcc", "'-mfpu=vfp'", true),
+            ("gcc", "'-marm'; did you mean '-mabm'?", true),
+            ("gcc", "‘-marm’; did you mean ‘-mabm’?\r", true),
+            ("foo.c:4:9", "'-mthumb'", false),
+            ("    1 | gcc", "'-mthumb'", false),
+            ("gcc", "'-mthumb’", false),
+            ("gcc", "'-mfloat-abi=hard'", false),
+            ("gcc", "'-mfpu=neon'", false),
+            ("gcc", "'-mabm'; did you mean '-marm'?", false),
+            ("gcc", "'-mtypo'", false),
+            ("gcc", "'-march=armv7-a'", false),
+        ] {
+            // GCC 9 and older write `command line`.
+            for words in ["command-line", "command line"] {
+                let line = format!("{driver}: error: unrecognized {words} option {option}");
+                assert_eq!(
+                    unrecognized_arm_option(line.as_bytes(), &cmd),
+                    expected,
+                    "{line}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn stderr_warnings_skips_ignored_line() {
@@ -904,6 +1002,24 @@ mod source_root_regression_tests {
         let without_root =
             objects_from_files(&sources, &base.join("objects"), &vars, None).unwrap();
         assert_eq!(with_root[0].dst, without_root[0].dst);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_sources_keep_distinct_names_when_relocated() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let base = std::env::temp_dir().join("cc-rs-source-root-regression");
+        let vars = EnvSnapshot::from_pairs(&[]);
+        let name = |checkout: &str, path: &[u8]| {
+            let root = base.join(checkout);
+            let file = root.join(OsStr::from_bytes(path));
+            object_name(&file, &vars, Some(&root), &base)
+        };
+        let first = name("one", b"\x80/a.c");
+        assert_ne!(first, name("one", b"\x81/a.c"));
+        assert_ne!(name("one", b"src/\x80.c"), name("one", b"src/\x81.c"));
+        assert_eq!(first, name("two", b"\x80/a.c"));
     }
 
     #[test]

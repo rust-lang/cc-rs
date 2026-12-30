@@ -62,6 +62,18 @@
 //!
 //! See [the Rustonomicon](https://doc.rust-lang.org/nomicon/ffi.html) for more details.
 //!
+//! Cargo doesn't rebuild the C files by itself when you edit them. `cc` prints
+//! `cargo:rerun-if-env-changed` lines for the environment variables it reads,
+//! and with any `rerun-if` line Cargo only watches [what these lines
+//! name][rerun]. So name your C files and their headers in the build script too:
+//!
+//! ```rust,no_run
+//! println!("cargo:rerun-if-changed=foo.c");
+//! println!("cargo:rerun-if-changed=bar.c");
+//! ```
+//!
+//! [rerun]: https://doc.rust-lang.org/cargo/reference/build-scripts.html#change-detection
+//!
 //! # External configuration via environment variables
 //!
 //! To control the programs and flags used for building, the builder can set a
@@ -115,8 +127,8 @@
 //!   `RANLIB` isn't set, `cc` names that tool for many targets with a prefix,
 //!   such as `arm-linux-gnueabi-gcc`. This variable sets that prefix, for
 //!   example `arm-linux-gnueabi-`. If it isn't set, a `RUSTC_LINKER` from Cargo
-//!   that ends in `-gcc` gives the prefix instead, when compiling for Cargo's
-//!   `TARGET`.
+//!   that ends in `-gcc` (or `-gcc.exe` on Windows) gives the prefix instead,
+//!   when compiling for Cargo's `TARGET`.
 //! * `CRATE_CC_NO_DEFAULTS` - the default compiler flags may cause conflicts in
 //!   some cross compiling scenarios. Setting this variable
 //!   will disable the generation of default compiler
@@ -698,7 +710,6 @@ pub struct Build {
     warnings_into_errors: bool,
     warnings: Option<bool>,
     extra_warnings: Option<bool>,
-    emit_rerun_if_env_changed: bool,
     shell_escaped_flags: Option<bool>,
     build_cache: Arc<BuildCache>,
     inherit_rustflags: bool,
@@ -849,7 +860,6 @@ impl Build {
             warnings: None,
             extra_warnings: None,
             warnings_into_errors: false,
-            emit_rerun_if_env_changed: true,
             shell_escaped_flags: None,
             build_cache: Arc::default(),
             inherit_rustflags: true,
@@ -1942,8 +1952,10 @@ impl Build {
     }
 
     /// Define whether metadata should be emitted for cargo to only trigger
-    /// rebuild when detected environment changes, by default build script is
-    /// always run on every compilation if no rerun cargo metadata is emitted.
+    /// rebuild when detected environment changes. If the build script prints no
+    /// `rerun-if` line at all, Cargo reruns it when any file of the package
+    /// changes. With `false`, cc prints no `cargo:rerun-if-env-changed` line,
+    /// not even for `CC_ENABLE_DEBUG_OUTPUT`.
     ///
     /// The `cargo:rerun-if-env-changed` lines name the variables cc reads, and
     /// those that the compiler, or a program it runs, reads by itself and that
@@ -1996,7 +2008,7 @@ impl Build {
     ///
     /// This option defaults to `true`.
     pub fn emit_rerun_if_env_changed(&mut self, emit_rerun_if_env_changed: bool) -> &mut Build {
-        self.emit_rerun_if_env_changed = emit_rerun_if_env_changed;
+        self.cargo_output.rerun_if_env_changed = emit_rerun_if_env_changed;
         self
     }
 
@@ -2346,7 +2358,7 @@ impl Build {
                 .out_dir(&*probe.dir)
                 .inherit_rustflags(false)
                 .inherit_trim_paths(false)
-                .emit_rerun_if_env_changed(self.emit_rerun_if_env_changed);
+                .emit_rerun_if_env_changed(self.cargo_output.rerun_if_env_changed);
             // The probe has to see the environment the compiler is invoked in,
             // or it answers a question about a different compiler than the one
             // being built with: a bare compiler name resolves through this
@@ -2457,8 +2469,7 @@ impl Build {
 
     /// Run the compiler, generating the file `output`
     ///
-    /// This will return a result instead of panicking; see [`Self::compile()`] for
-    /// the complete description.
+    /// Like [`Self::compile`], but returns an error instead of exiting the process.
     pub fn try_compile(&self, output: &str) -> Result<(), Error> {
         // Reject a bad name before compiling anything.
         lib_and_archive_names(output, "compile")?;
@@ -2588,7 +2599,7 @@ impl Build {
             None => "none",
         };
         if cudart != "none" {
-            if let Some(nvcc) = self.which(&self.get_compiler().path, None) {
+            if let Some(nvcc) = self.which(&self.try_get_compiler()?.path, None) {
                 // Try to figure out the -L search path. If it fails,
                 // it's on user to specify one by passing it through
                 // RUSTFLAGS environment variable.
@@ -2681,11 +2692,11 @@ impl Build {
     /// but this usage is deprecated; please omit `lib` and `.a` in the argument
     /// that you pass.
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if `output` is not formatted correctly or if one of the underlying
-    /// compiler commands fails. It can also panic if it fails reading file names
-    /// or creating directories.
+    /// If [`Self::try_compile`] returns an error, this prints it to stderr and
+    /// exits the process with status 1. Use that method to handle errors such
+    /// as an invalid `output`, a failed compiler command or a file system error.
     pub fn compile(&self, output: &str) {
         if let Err(e) = self.try_compile(output) {
             fail(&e.message);
@@ -2701,6 +2712,11 @@ impl Build {
     /// [`Build::create_archive`] and [`emit_link_directives`] do the rest of
     /// what [`Build::compile`] does, so the objects can be changed or added to
     /// in between.
+    ///
+    /// # Process exit
+    ///
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_compile_intermediates`] to handle the error.
     pub fn compile_intermediates(&self) -> Vec<PathBuf> {
         match self.try_compile_intermediates() {
             Ok(v) => v,
@@ -2711,7 +2727,8 @@ impl Build {
     /// Run the compiler, generating intermediate files, but without linking
     /// them into an archive file.
     ///
-    /// This will return a result instead of panicking; see `compile_intermediates()` for the complete description.
+    /// Like [`Self::compile_intermediates`], but returns an error instead of
+    /// exiting the process.
     pub fn try_compile_intermediates(&self) -> Result<Vec<PathBuf>, Error> {
         let dst = self.get_out_dir()?;
         let objects = objects_from_files(
@@ -2754,10 +2771,12 @@ impl Build {
     /// cc::emit_link_directives(&build, &library);
     /// ```
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if `output` is not formatted correctly, if `CC_FORCE_DISABLE` is
-    /// set, or if the archiver fails.
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_create_archive`] to handle errors such as an
+    /// invalid `output`, a build disabled by `CC_FORCE_DISABLE` or an archiver
+    /// failure.
     pub fn create_archive<P>(&self, output: &str, objects: P) -> PathBuf
     where
         P: IntoIterator,
@@ -2772,8 +2791,8 @@ impl Build {
     /// Create a static library from object files, the way [`Build::compile`]
     /// does after compiling.
     ///
-    /// This will return a result instead of panicking; see
-    /// [`Build::create_archive`] for the complete description.
+    /// Like [`Self::create_archive`], but returns an error instead of exiting
+    /// the process.
     pub fn try_create_archive<P>(&self, output: &str, objects: P) -> Result<PathBuf, Error>
     where
         P: IntoIterator,
@@ -2807,12 +2826,22 @@ impl Build {
         }
         // Every object is compiled with the same compiler and flags, so work
         // them out once.
-        let compiler = self.try_get_compiler()?;
-        // Only actual Clang compilations get this context. Detection commands
+        let compiler = self.try_get_compiler_for_compiling()?;
+        // Only actual compilations get this context. Detection commands
         // and archivers retain the original output configuration.
         let mut cargo_output = self.cargo_output.clone();
-        if compiler.is_like_clang() && !self.cuda && self.get_is_cross_compile().unwrap_or(false) {
-            cargo_output.cross_compile_target = Some(Arc::from(self.get_raw_target()?));
+        if !self.cuda && self.get_is_cross_compile().unwrap_or(false) {
+            let target = self.get_raw_target()?;
+            let family = if compiler.is_like_clang() {
+                Some(CrossCompiler::Clang)
+            } else if compiler.is_like_gnu() {
+                Some(CrossCompiler::Gnu {
+                    arm: self.get_target()?.arch == "arm",
+                })
+            } else {
+                None
+            };
+            cargo_output.cross_compile_target = family.map(|family| (target.into(), family));
         }
         // Likewise for the assembler of `.asm` files, once the first one needs it.
         let mut msvc_asm_tool = None;
@@ -2839,6 +2868,22 @@ impl Build {
         }
 
         Ok(())
+    }
+
+    /// The compiler for commands that don't link.
+    ///
+    /// On Mac Catalyst it leaves out the library search path, which is for
+    /// callers that link with [`Self::get_compiler()`]. Clang warns that it is
+    /// unused, and with `-Werror` that fails the build.
+    fn try_get_compiler_for_compiling(&self) -> Result<Tool, Error> {
+        let mut compiler = self.try_get_compiler()?;
+        if self.get_target()?.env == "macabi" {
+            compiler.args.retain(|arg| {
+                !(arg.to_string_lossy().starts_with("-L")
+                    && Path::new(arg).ends_with("System/iOSSupport/usr/lib"))
+            });
+        }
+        Ok(compiler)
     }
 
     /// The folder compile commands run in, for the logger's
@@ -2984,10 +3029,9 @@ impl Build {
         cmd.arg(src);
     }
 
-    /// This will return a result instead of panicking; see [`Self::expand()`] for
-    /// the complete description.
+    /// Like [`Self::expand`], but returns an error instead of exiting the process.
     pub fn try_expand(&self) -> Result<Vec<u8>, Error> {
-        let compiler = self.try_get_compiler()?;
+        let compiler = self.try_get_compiler_for_compiling()?;
         let mut cmd = compiler.to_command();
         cmd.arg("-E");
 
@@ -3031,9 +3075,11 @@ impl Build {
     ///
     /// This is only relevant for C and C++ files.
     ///
-    /// # Panics
-    /// Panics if more than one file is present in the config, or if compiler
-    /// path has an invalid file name.
+    /// # Process exit
+    ///
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_expand`] to handle errors such as passing
+    /// more than one input file.
     ///
     /// # Example
     /// ```no_run
@@ -3061,9 +3107,10 @@ impl Build {
     /// environment variables (a number of which are inspected here), and then
     /// falling back to the default configuration.
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if an error occurred while determining the architecture.
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_get_compiler`] to handle the error.
     pub fn get_compiler(&self) -> Tool {
         match self.try_get_compiler() {
             Ok(tool) => tool,
@@ -3073,8 +3120,8 @@ impl Build {
 
     /// Get the compiler that's in use for this configuration.
     ///
-    /// This will return a result instead of panicking; see
-    /// [`get_compiler()`](Self::get_compiler) for the complete description.
+    /// Like [`Self::get_compiler`], but returns an error instead of exiting
+    /// the process.
     pub fn try_get_compiler(&self) -> Result<Tool, Error> {
         let opt_level = self.get_opt_level()?;
         let target = self.get_target()?;
@@ -3688,8 +3735,11 @@ impl Build {
                 // Arm Target Details
                 //
 
-                // Set Float ABI for all Arm bare-metal targets using EABIHF
-                if target.arch == "arm" && target.os == "none" && target.abi == "eabihf" {
+                // The arm-none-eabi toolchain defaults to the soft-float calling convention.
+                if target.arch == "arm"
+                    && matches!(target.os, "none" | "nuttx")
+                    && target.abi == "eabihf"
+                {
                     cmd.push_arg_str("-mfloat-abi=hard");
                 }
                 // Set -mthumb for all Thumb targets
@@ -3720,11 +3770,18 @@ impl Build {
                             cmd.push_arg_str("-mabi=lp64");
                         }
                     } else if arch.starts_with("32") {
-                        if target.os == "linux" {
+                        if raw_target == "riscv32imafc-esp-espidf" {
+                            cmd.push_args(&["-march=rv32imafc", "-mabi=ilp32f"]);
+                        } else if target.os == "linux" {
                             cmd.push_args(&["-march=rv32gc", "-mabi=ilp32d"]);
                         } else {
                             cmd.args.push(format!("-march=rv{arch}").into());
-                            cmd.push_arg_str("-mabi=ilp32");
+                            // RV32E has only 16 integer registers and requires the reduced ABI.
+                            cmd.push_arg_str(if arch.starts_with("32e") {
+                                "-mabi=ilp32e"
+                            } else {
+                                "-mabi=ilp32"
+                            });
                         }
                     } else {
                         cmd.push_arg_str("-mcmodel=medany");
@@ -4200,8 +4257,8 @@ impl Build {
         // create on the first iteration instead of appending.
         let _ = fs::remove_file(dst);
 
-        // Keep archive command lines short using a command file for known
-        // Windows librarians, or limited-length batches for other tools.
+        // Keep archive command lines short using a command file on supported
+        // Windows tools, or limited-length batches for other tools.
         //
         // Optimistically try the `D` (deterministic) ar modifier, which zeros
         // out timestamps, UIDs, and GIDs. If the archiver doesn't support it,
@@ -4249,6 +4306,20 @@ impl Build {
         } else {
             let mut objs = objs.map(|obj| Self::archive_object_arg(obj, archive_paths));
             let mut buffered = Vec::new();
+            // GNU ar rewrites the whole archive on every append. Only consider
+            // the native MinGW default, not a user-selected command or flags.
+            #[cfg(windows)]
+            let _ar_file = if target.os == "windows"
+                && target.env == "gnu"
+                && program == Path::new("ar")
+                && !any_args
+                && self.archiver.is_none()
+            {
+                buffered.extend(objs.by_ref());
+                self.try_gnu_ar_response_file(dst, &mut buffered)
+            } else {
+                None
+            };
             if msvc_lib && supports_msvc_response_files(&program, dst) {
                 buffered.extend(objs.by_ref());
             }
@@ -4260,7 +4331,7 @@ impl Build {
                 let mut remaining_len = if response_file {
                     usize::MAX
                 } else if msvc_lib || cfg!(windows) {
-                    4000
+                    WINDOWS_ARCHIVE_BATCH_LEN
                 } else {
                     UNIX_ARCHIVE_BATCH_LEN
                 };
@@ -4287,7 +4358,7 @@ impl Build {
 
             let out_dir = self.get_out_dir()?;
             let dlink = out_dir.join(lib_name.to_owned() + "_dlink.o");
-            let mut nvcc = self.get_compiler().to_command();
+            let mut nvcc = self.try_get_compiler()?.to_command();
             nvcc.arg("--device-link").arg("-o").arg(&dlink).arg(dst);
             run(&mut nvcc, &self.cargo_output)?;
             if libtool {
@@ -4376,6 +4447,48 @@ impl Build {
         }
 
         Cow::Borrowed(obj)
+    }
+
+    #[cfg(windows)]
+    fn try_gnu_ar_response_file(
+        &self,
+        dst: &Path,
+        objs: &mut Vec<Cow<'_, Path>>,
+    ) -> Option<tempfile::NamedTempfile> {
+        use std::io::Seek;
+
+        if objs.len() < 2
+            || !exceeds_windows_archive_batch(objs)
+            || self.getenv_with_target_prefixes("AR").is_ok()
+            || self.get_is_cross_compile().ok()?
+        {
+            return None;
+        }
+        let contents = gnu_ar_response_contents(objs)?;
+        let mut rsp = tempfile::NamedTempfile::new(dst.parent()?, ".rsp").ok()?;
+        let name = rsp.path().to_str()?;
+        if !name.is_ascii() {
+            return None;
+        }
+        let arg = format!("@{name}");
+        let mut file = rsp.take_file()?;
+        // Check both expansion of this path and backslash escaping. The
+        // MSYS2 runtime can expand the file before GNU ar sees the escapes.
+        file.write_all(b"\\--version\n").ok()?;
+        let output = Command::new("ar")
+            .set_ar_detection_env(&self.env)
+            .arg(&arg)
+            .output()
+            .ok()?;
+        if !output.status.success() || !output.stdout.starts_with(b"GNU ar ") {
+            return None;
+        }
+        file.rewind().ok()?;
+        file.set_len(0).ok()?;
+        file.write_all(&contents).ok()?;
+        objs.clear();
+        objs.push(Cow::Owned(arg.into()));
+        Some(rsp)
     }
 
     fn assemble_progressive(
@@ -5137,9 +5250,10 @@ impl Build {
     /// its `Debug` output lists on Unix. To log the command, print its program
     /// and arguments instead.
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if an error occurred while determining the architecture.
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_get_archiver`] to handle the error.
     pub fn get_archiver(&self) -> Command {
         match self.try_get_archiver() {
             Ok(tool) => tool,
@@ -5149,8 +5263,8 @@ impl Build {
 
     /// Get the archiver that's in use for this configuration.
     ///
-    /// This will return a result instead of panicking;
-    /// see [`Self::get_archiver`] for the complete description.
+    /// Like [`Self::get_archiver`], but returns an error instead of exiting
+    /// the process.
     pub fn try_get_archiver(&self) -> Result<Command, Error> {
         Ok(self.try_get_archiver_and_flags()?.0)
     }
@@ -5199,9 +5313,10 @@ impl Build {
     /// its `Debug` output lists on Unix. To log the command, print its program
     /// and arguments instead.
     ///
-    /// # Panics
+    /// # Process exit
     ///
-    /// Panics if an error occurred while determining the architecture.
+    /// On failure, prints the error to stderr and exits the process with
+    /// status 1. Use [`Self::try_get_ranlib`] to handle the error.
     pub fn get_ranlib(&self) -> Command {
         match self.try_get_ranlib() {
             Ok(tool) => tool,
@@ -5211,8 +5326,8 @@ impl Build {
 
     /// Get the ranlib that's in use for this configuration.
     ///
-    /// This will return a result instead of panicking;
-    /// see [`Self::get_ranlib`] for the complete description.
+    /// Like [`Self::get_ranlib`], but returns an error instead of exiting
+    /// the process.
     pub fn try_get_ranlib(&self) -> Result<Command, Error> {
         let mut cmd = self.get_base_ranlib()?;
         if let Some(flags) = self.envflags("RANLIBFLAGS")? {
@@ -5431,6 +5546,8 @@ impl Build {
         ("armv7-unknown-netbsd-eabihf", "armv7--netbsdelf-eabihf"),
         ("armv7a-none-eabi", "arm-none-eabi"),
         ("armv7a-none-eabihf", "arm-none-eabi"),
+        ("armv7a-nuttx-eabi", "arm-none-eabi"),
+        ("armv7a-nuttx-eabihf", "arm-none-eabi"),
         ("armv7neon-unknown-linux-gnueabihf", "arm-linux-gnueabihf"),
         ("armv7neon-unknown-linux-musleabihf", "arm-linux-musleabihf"),
         ("armv7r-none-eabi", "arm-none-eabi"),
@@ -5471,6 +5588,7 @@ impl Build {
         ("riscv32gc-unknown-linux-gnu", "riscv32-linux-gnu"),
         ("riscv32gc-unknown-linux-musl", "riscv32-linux-musl"),
         ("riscv32imac-esp-espidf", "riscv32-esp-elf"),
+        ("riscv32imafc-esp-espidf", "riscv32-esp-elf"),
         ("riscv32imc-esp-espidf", "riscv32-esp-elf"),
         ("riscv64a23-unknown-linux-gnu", "riscv64-linux-gnu"),
         ("riscv64gc-unknown-linux-gnu", "riscv64-linux-gnu"),
@@ -5486,13 +5604,19 @@ impl Build {
         ("thumbv5te-none-eabi", "arm-none-eabi"),
         ("thumbv6-none-eabi", "arm-none-eabi"),
         ("thumbv6m-none-eabi", "arm-none-eabi"),
+        ("thumbv6m-nuttx-eabi", "arm-none-eabi"),
         ("thumbv7-unknown-linux-gnueabihf", "arm-linux-gnueabihf"),
         ("thumbv7-unknown-linux-musleabihf", "arm-linux-musleabihf"),
         ("thumbv7a-none-eabi", "arm-none-eabi"),
         ("thumbv7a-none-eabihf", "arm-none-eabi"),
+        ("thumbv7a-nuttx-eabi", "arm-none-eabi"),
+        ("thumbv7a-nuttx-eabihf", "arm-none-eabi"),
         ("thumbv7em-none-eabi", "arm-none-eabi"),
         ("thumbv7em-none-eabihf", "arm-none-eabi"),
+        ("thumbv7em-nuttx-eabi", "arm-none-eabi"),
+        ("thumbv7em-nuttx-eabihf", "arm-none-eabi"),
         ("thumbv7m-none-eabi", "arm-none-eabi"),
+        ("thumbv7m-nuttx-eabi", "arm-none-eabi"),
         ("thumbv7neon-unknown-linux-gnueabihf", "arm-linux-gnueabihf"),
         (
             "thumbv7neon-unknown-linux-musleabihf",
@@ -5501,8 +5625,11 @@ impl Build {
         ("thumbv7r-none-eabi", "arm-none-eabi"),
         ("thumbv7r-none-eabihf", "arm-none-eabi"),
         ("thumbv8m.base-none-eabi", "arm-none-eabi"),
+        ("thumbv8m.base-nuttx-eabi", "arm-none-eabi"),
         ("thumbv8m.main-none-eabi", "arm-none-eabi"),
         ("thumbv8m.main-none-eabihf", "arm-none-eabi"),
+        ("thumbv8m.main-nuttx-eabi", "arm-none-eabi"),
+        ("thumbv8m.main-nuttx-eabihf", "arm-none-eabi"),
         ("thumbv8r-none-eabihf", "arm-none-eabi"),
         ("x86_64-pc-windows-gnu", "x86_64-w64-mingw32"),
         ("x86_64-pc-windows-gnullvm", "x86_64-w64-mingw32"),
@@ -5538,13 +5665,18 @@ impl Build {
             "i686-unknown-linux-gnu",
             &["i686-linux-gnu", "x86_64-linux-gnu"],
         ),
+        ("riscv32e-unknown-none-elf", Self::RISCV32_ELF),
+        ("riscv32em-unknown-none-elf", Self::RISCV32_ELF),
+        ("riscv32emc-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32i-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32im-unknown-none-elf", Self::RISCV32_ELF),
+        ("riscv32ima-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32imac-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32imafc-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32imac-unknown-xous-elf", Self::RISCV32_ELF),
         ("riscv32imc-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv64gc-unknown-none-elf", Self::RISCV64_ELF),
+        ("riscv64im-unknown-none-elf", Self::RISCV64_ELF),
         ("riscv64imac-unknown-none-elf", Self::RISCV64_ELF),
         ("x86_64-unknown-linux-gnu", &["x86_64-linux-gnu"]),
         ("x86_64-unknown-linux-musl", &["x86_64-linux-musl", "musl"]),
@@ -5571,10 +5703,14 @@ impl Build {
                     return None;
                 }
                 self.get_cargo_env("RUSTC_LINKER").and_then(|var| {
-                    var.to_string_lossy()
-                        .strip_suffix("-gcc")
-                        .map(str::to_string)
-                        .map(Cow::Owned)
+                    let linker = var.to_string_lossy();
+                    let (prefix, tool) = linker.rsplit_once('-')?;
+                    let is_gcc = if cfg!(windows) {
+                        tool.eq_ignore_ascii_case("gcc") || tool.eq_ignore_ascii_case("gcc.exe")
+                    } else {
+                        tool == "gcc"
+                    };
+                    is_gcc.then(|| Cow::Owned(prefix.to_owned()))
                 })
             })
             .or_else(|| {
@@ -5815,7 +5951,7 @@ impl Build {
     fn rerun_if_env_changed(&self, v: &str) {
         // Excluding `PATH` prevents spurious rebuilds on Windows, see
         // <https://github.com/rust-lang/cc-rs/pull/1215> for details.
-        if !self.emit_rerun_if_env_changed || !self.cargo_output.metadata || v == "PATH" {
+        if !self.cargo_output.rerun_if_env_changed || !self.cargo_output.metadata || v == "PATH" {
             return;
         }
         if !push_if_new(&self.build_cache.emitted_rerun_if_env_changed, v) {
@@ -6386,10 +6522,12 @@ impl Default for Build {
 /// [`Build::cpp_link_stdlib`], and [`Build::cudart`]. The lines are not
 /// printed when [`Build::cargo_metadata`] is off.
 ///
-/// # Panics
+/// # Process exit
 ///
-/// Panics if `library` has no folder or its file name doesn't have one of the
-/// forms above, or if the libraries to link with it can't be determined.
+/// On failure, prints the error to stderr and exits the process with
+/// status 1. Use [`try_emit_link_directives`] to handle errors such as a
+/// library path without a parent directory, an invalid file name or a
+/// failure to determine the libraries to link.
 pub fn emit_link_directives<P: AsRef<Path>>(build: &Build, library: P) {
     if let Err(e) = try_emit_link_directives(build, library) {
         fail(&e.message);
@@ -6399,8 +6537,8 @@ pub fn emit_link_directives<P: AsRef<Path>>(build: &Build, library: P) {
 /// Emit the `cargo:` lines that link a static library into the crate being
 /// built, the way [`Build::compile`] does after creating its archive.
 ///
-/// This will return a result instead of panicking; see
-/// [`emit_link_directives`] for the complete description.
+/// Like [`emit_link_directives`], but returns an error instead of exiting the
+/// process.
 pub fn try_emit_link_directives<P: AsRef<Path>>(build: &Build, library: P) -> Result<(), Error> {
     let library = library.as_ref();
     let file_name = library.file_name().and_then(OsStr::to_str).unwrap_or("");
@@ -6541,6 +6679,36 @@ fn is_libtool(archiver: &Path) -> bool {
 /// roughly quadratic (1000 objects of 516 KiB: 22 calls and 11 s, against
 /// 1 s in one call).
 const UNIX_ARCHIVE_BATCH_LEN: usize = 64 * 1024;
+const WINDOWS_ARCHIVE_BATCH_LEN: usize = 4000;
+
+fn exceeds_windows_archive_batch(objs: &[Cow<'_, Path>]) -> bool {
+    objs.iter()
+        .fold(0usize, |len, obj| len.saturating_add(obj.as_os_str().len()))
+        > WINDOWS_ARCHIVE_BATCH_LEN
+}
+
+#[cfg(any(windows, test))]
+fn gnu_ar_response_contents(objs: &[Cow<'_, Path>]) -> Option<Vec<u8>> {
+    let mut contents = Vec::new();
+    for obj in objs {
+        // libiberty splits on whitespace, removes quotes and interprets
+        // backslashes. Avoid code page conversions and nested @files.
+        let path = obj.to_str()?;
+        if path.is_empty() || path.starts_with('@') {
+            return None;
+        }
+        for byte in path.bytes() {
+            match byte {
+                b' ' | b'\\' | b'"' | b'\'' => contents.push(b'\\'),
+                b'!'..=b'~' => (),
+                _ => return None,
+            }
+            contents.push(byte);
+        }
+        contents.push(b'\n');
+    }
+    Some(contents)
+}
 
 /// Only known Windows librarians use this format. In particular, an MSVC
 /// target can also use llvm-ar or a custom wrapper with different syntax.
@@ -6597,9 +6765,7 @@ fn supports_msvc_response_files(program: &Path, dst: &Path) -> bool {
 
 fn use_msvc_response_file(program: &Path, dst: &Path, objs: &[Cow<'_, Path>]) -> bool {
     supports_msvc_response_files(program, dst)
-        && objs.iter().fold(0usize, |len, obj| {
-            len.saturating_add(obj.as_os_str().len())
-        }) > 4000
+        && exceeds_windows_archive_batch(objs)
         // Keep explicit @files on the command line: LIB doesn't support
         // nested command files. Also retain the usual diagnostics for paths
         // containing characters that can't be represented in this list.
@@ -6771,6 +6937,21 @@ fn check_exe(exe: PathBuf) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnu_ar_response_file_escapes_paths() {
+        let objects = [
+            Cow::Borrowed(Path::new(r"C:\build dir\it's.o")),
+            Cow::Borrowed(Path::new("other/it's.o")),
+        ];
+        assert_eq!(
+            gnu_ar_response_contents(&objects).unwrap(),
+            b"C:\\\\build\\ dir\\\\it\\'s.o\nother/it\\'s.o\n"
+        );
+        for path in ["@list", "a\nb", "a\rb", "é.o", ""] {
+            assert!(gnu_ar_response_contents(&[Cow::Borrowed(Path::new(path))]).is_none());
+        }
+    }
 
     #[test]
     fn gnu_prefixes_are_sorted() {

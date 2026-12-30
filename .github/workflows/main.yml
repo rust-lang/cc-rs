@@ -35,6 +35,7 @@ jobs:
             beta,
             nightly,
             linux32,
+            cross-android-aarch64,
             aarch64-macos,
             x86_64-macos,
             aarch64-ios,
@@ -50,6 +51,11 @@ jobs:
           ]
         cargo_flags: ['', '--release', '--features parallel,compile-commands']
         include:
+          - build: cross-android-aarch64
+            os: ubuntu-latest
+            rust: stable
+            target: aarch64-linux-android
+            no_run: true
           - build: stable
             os: ubuntu-latest
             rust: stable
@@ -176,6 +182,19 @@ jobs:
           cache: false
           target: ${{ matrix.target }}
           toolchain: ${{ matrix.rust }}
+      - name: Configure Android cross-compilation
+        if: matrix.build == 'cross-android-aarch64'
+        shell: bash
+        run: |
+          toolchain="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for tool in aarch64-linux-android21-clang aarch64-linux-android21-clang++ llvm-ar; do
+            test -x "$toolchain/$tool"
+          done
+          "$toolchain/aarch64-linux-android21-clang" --version
+          echo "CC_aarch64_linux_android=$toolchain/aarch64-linux-android21-clang" >> "$GITHUB_ENV"
+          echo "CXX_aarch64_linux_android=$toolchain/aarch64-linux-android21-clang++" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$toolchain/llvm-ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$toolchain/aarch64-linux-android21-clang" >> "$GITHUB_ENV"
       - name: Install g++-multilib
         run: |
           set -e
@@ -265,7 +284,7 @@ jobs:
         shell: bash
         run: rm -rf /usr/bin/link
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         if: ${{ ! matrix.no_run }}
         with:
           tool: cargo-nextest
@@ -307,7 +326,7 @@ jobs:
            cache: false
            toolchain: stable
 
-       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
          with:
            tool: cargo-nextest
 
@@ -507,7 +526,7 @@ jobs:
 
           echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
       - run: cargo update
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -617,7 +636,7 @@ jobs:
           cache: false
           target: ${{ env.TARGETS }}
           toolchain: ${{ steps.get-msrv.outputs.MSRV }}
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: |
             cargo-hack
@@ -650,7 +669,7 @@ jobs:
           cache: false
           components: clippy
           toolchain: stable
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: |
             cargo-hack
@@ -674,7 +693,7 @@ jobs:
           cache: false
           components: rustfmt
           toolchain: stable
-      - uses: tombi-toml/setup-tombi@8b065414db3c89093b6300c6910167ffe30cd621 # v1.12.0
+      - uses: tombi-toml/setup-tombi@ed065f9e34ef4fe60e4d8892f5acdfe94a6ef818 # v1.12.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check Rust formatting
         run: cargo fmt -- --check
