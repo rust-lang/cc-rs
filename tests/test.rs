@@ -4535,6 +4535,21 @@ fn riscv_bare_metal_gnu_prefixes() {
 }
 
 #[test]
+fn riscv32_bare_metal_float_abi() {
+    let test = Test::gnu();
+    for (target, abi) in [
+        ("riscv32imac-unknown-none-elf", "-mabi=ilp32"),
+        ("riscv32imac-unknown-nuttx-elf", "-mabi=ilp32"),
+        ("riscv32imafc-unknown-none-elf", "-mabi=ilp32f"),
+        ("riscv32imafc-unknown-nuttx-elf", "-mabi=ilp32f"),
+        ("riscv32imfc-unknown-none-elf", "-mabi=ilp32f"),
+    ] {
+        let tool = test.gcc().target(target).try_get_compiler().unwrap();
+        assert!(tool.args().iter().any(|a| a == abi), "{target}");
+    }
+}
+
+#[test]
 fn nuttx_arm_gnu_toolchain() {
     let mut test = Test::gnu();
     test.env.remove("CROSS_COMPILE");
