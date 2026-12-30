@@ -3764,7 +3764,9 @@ impl Build {
                             cmd.push_arg_str("-mabi=lp64");
                         }
                     } else if arch.starts_with("32") {
-                        if target.os == "linux" {
+                        if raw_target == "riscv32imafc-esp-espidf" {
+                            cmd.push_args(&["-march=rv32imafc", "-mabi=ilp32f"]);
+                        } else if target.os == "linux" {
                             cmd.push_args(&["-march=rv32gc", "-mabi=ilp32d"]);
                         } else {
                             cmd.args.push(format!("-march=rv{arch}").into());
@@ -5575,6 +5577,7 @@ impl Build {
         ("riscv32gc-unknown-linux-gnu", "riscv32-linux-gnu"),
         ("riscv32gc-unknown-linux-musl", "riscv32-linux-musl"),
         ("riscv32imac-esp-espidf", "riscv32-esp-elf"),
+        ("riscv32imafc-esp-espidf", "riscv32-esp-elf"),
         ("riscv32imc-esp-espidf", "riscv32-esp-elf"),
         ("riscv64a23-unknown-linux-gnu", "riscv64-linux-gnu"),
         ("riscv64gc-unknown-linux-gnu", "riscv64-linux-gnu"),

@@ -4475,6 +4475,31 @@ fn env_snapshot_reaches_flag_support_probe() {
 }
 
 #[test]
+fn riscv_espidf_gnu_toolchain() {
+    let mut test = Test::gnu();
+    test.env.remove("CROSS_COMPILE");
+    test.env.remove("RUSTC_LINKER");
+    test.shim("riscv32-esp-elf-gcc");
+    test.env.set("PATH", test.td.path());
+
+    for (target, abi) in [
+        ("riscv32imc-esp-espidf", "-mabi=ilp32"),
+        ("riscv32imac-esp-espidf", "-mabi=ilp32"),
+        ("riscv32imafc-esp-espidf", "-mabi=ilp32f"),
+    ] {
+        let mut build = test.gcc();
+        build.target(target).host("x86_64-unknown-linux-gnu");
+        let compiler = build.try_get_compiler().unwrap();
+        assert_eq!(
+            compiler.path(),
+            std::path::Path::new("riscv32-esp-elf-gcc"),
+            "{target}"
+        );
+        assert!(compiler.args().iter().any(|a| a == abi), "{target}");
+    }
+}
+
+#[test]
 fn riscv_bare_metal_gnu_prefixes() {
     let mut test = Test::gnu();
     test.env.remove("CROSS_COMPILE");
