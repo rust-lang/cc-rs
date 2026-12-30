@@ -625,8 +625,10 @@ enum PrefixMapFlag {
 
 #[derive(Debug, Default)]
 struct BuildCache {
-    apple_sdk_root_cache: RwLock<VecMap<&'static str, Arc<OsStr>>>,
-    apple_versions_cache: RwLock<VecMap<&'static str, Arc<str>>>,
+    /// The SDK paths `xcrun` gave.
+    apple_sdk_root_cache: RwLock<VecMap<AppleSdkKey, Arc<OsStr>>>,
+    /// The SDK versions `xcrun` gave, or `None` if it failed.
+    apple_sdk_version_cache: RwLock<VecMap<AppleSdkKey, Option<Arc<str>>>>,
     cached_compiler_family: RwLock<CompilerFamilyLookupCache>,
     cached_uses_libcxx: RwLock<CppStdlibLookupCache>,
     emitted_cpp_link_stdlibs: Mutex<Vec<Box<str>>>,
@@ -634,6 +636,21 @@ struct BuildCache {
     emitted_rerun_if_env_changed: Mutex<Vec<Box<str>>>,
     known_flag_support_status_cache: RwLock<VecMap<CompilerFlag, VecMap<Box<OsStr>, bool>>>,
     warned_about_msvc_linker_flags: AtomicBool,
+    /// The warnings about the deployment target that were already printed.
+    warned_about_apple_deployment_target: Mutex<Vec<Box<str>>>,
+}
+
+/// Key of the caches for what `xcrun` says about an SDK. The answer depends on
+/// the environment it runs in, such as `DEVELOPER_DIR`.
+///
+/// Only the answers of `xcrun` are cached, as clones share the caches: what cc
+/// works out from `SDKROOT` or `*_DEPLOYMENT_TARGET` also depends on the target
+/// and the language, and is cheap to work out again.
+#[derive(Debug, PartialEq)]
+struct AppleSdkKey {
+    sdk: &'static str,
+    inherited: EnvSnapshot,
+    explicit: Box<EnvVars>,
 }
 
 /// Add `value` to `emitted` unless it is already there, and tell whether it
@@ -6134,7 +6151,17 @@ impl Build {
         Ok(())
     }
 
-    fn apple_sdk_root_inner(&self, sdk: &str) -> Result<Arc<OsStr>, Error> {
+    fn apple_sdk_key(&self, sdk: &'static str) -> AppleSdkKey {
+        AppleSdkKey {
+            sdk,
+            inherited: self.env.inherited().clone(),
+            explicit: self.env.explicit.clone().into_boxed_slice(),
+        }
+    }
+
+    fn apple_sdk_root(&self, target: &TargetInfo<'_>) -> Result<Arc<OsStr>, Error> {
+        let sdk = target.apple_sdk_name();
+
         // Code copied from rustc's compiler/rustc_codegen_ssa/src/back/link.rs.
         if let Some(sdkroot) = self.get_env_overridable("SDKROOT") {
             let p = Path::new(sdkroot);
@@ -6167,6 +6194,17 @@ impl Build {
             }
         }
 
+        let key = self.apple_sdk_key(sdk);
+        if let Some(ret) = self
+            .build_cache
+            .apple_sdk_root_cache
+            .unpoisoned_read()
+            .get(&key)
+            .cloned()
+        {
+            return Ok(ret);
+        }
+
         let sdk_path = run_output(
             self.cmd("xcrun")
                 .arg("--show-sdk-path")
@@ -6181,54 +6219,56 @@ impl Build {
                 "Unable to determine Apple SDK path.",
             ));
         };
-        Ok(OsStr::new(sdk_path.trim()).into())
-    }
-
-    fn apple_sdk_root(&self, target: &TargetInfo<'_>) -> Result<Arc<OsStr>, Error> {
-        let sdk = target.apple_sdk_name();
-
-        if let Some(ret) = self
-            .build_cache
-            .apple_sdk_root_cache
-            .unpoisoned_read()
-            .get(sdk)
-            .cloned()
-        {
-            return Ok(ret);
-        }
-        let sdk_path = self.apple_sdk_root_inner(sdk)?;
+        let sdk_path: Arc<OsStr> = OsStr::new(sdk_path.trim()).into();
         self.build_cache
             .apple_sdk_root_cache
             .unpoisoned_write()
-            .insert(sdk, sdk_path.clone());
+            .insert(key, sdk_path.clone());
         Ok(sdk_path)
     }
 
-    fn apple_deployment_target(&self, target: &TargetInfo<'_>) -> Arc<str> {
-        let sdk = target.apple_sdk_name();
+    /// The version of `sdk` from `xcrun`, or `None` if it can't tell.
+    fn apple_sdk_version(&self, sdk: &'static str) -> Option<Arc<str>> {
+        let key = self.apple_sdk_key(sdk);
         if let Some(ret) = self
             .build_cache
-            .apple_versions_cache
+            .apple_sdk_version_cache
             .unpoisoned_read()
-            .get(sdk)
+            .get(&key)
             .cloned()
         {
             return ret;
         }
 
-        let default_deployment_from_sdk = || -> Option<Arc<str>> {
-            let version = run_output(
-                self.cmd("xcrun")
-                    .arg("--show-sdk-version")
-                    .arg("--sdk")
-                    .arg(sdk),
-                &self.cargo_output.for_detection_cmd(),
-            )
-            .ok()?;
+        let version = run_output(
+            self.cmd("xcrun")
+                .arg("--show-sdk-version")
+                .arg("--sdk")
+                .arg(sdk),
+            &self.cargo_output.for_detection_cmd(),
+        )
+        .ok()
+        .and_then(|version| Some(Arc::from(core::str::from_utf8(&version).ok()?.trim())));
 
-            Some(Arc::from(core::str::from_utf8(&version).ok()?.trim()))
-        };
+        self.build_cache
+            .apple_sdk_version_cache
+            .unpoisoned_write()
+            .insert(key, version.clone());
+        version
+    }
 
+    /// Clones and flag support checks work out the deployment target again, so
+    /// print each warning about it once.
+    fn warn_about_apple_deployment_target(&self, warning: &str) {
+        if push_if_new(
+            &self.build_cache.warned_about_apple_deployment_target,
+            warning,
+        ) {
+            self.cargo_output.print_warning(&warning);
+        }
+    }
+
+    fn apple_deployment_target(&self, target: &TargetInfo<'_>) -> Arc<str> {
         let deployment_from_env = || -> Option<Arc<str>> {
             let name = target.apple_deployment_target_var()?;
             self.get_env_overridable(name)?.to_str().map(Arc::from)
@@ -6249,7 +6289,7 @@ impl Build {
                 .map(str::parse::<u32>)
                 .collect::<Result<Vec<_>, _>>()
             else {
-                self.cargo_output.print_warning(&format_args!(
+                self.warn_about_apple_deployment_target(&format!(
                     "ignoring invalid deployment target {deployment_target_ver:?}"
                 ));
                 return None;
@@ -6263,7 +6303,7 @@ impl Build {
 
                     // If below 10.9, we ignore it and let the SDK's target definitions handle it.
                     if major == 10 && minor < 9 {
-                        self.cargo_output.print_warning(&format_args!(
+                        self.warn_about_apple_deployment_target(&format!(
                             "macOS deployment target ({deployment_target_ver}) too low, it will be increased"
                         ));
                         return None;
@@ -6274,7 +6314,7 @@ impl Build {
 
                     // If below 10.7, we ignore it and let the SDK's target definitions handle it.
                     if major < 7 {
-                        self.cargo_output.print_warning(&format_args!(
+                        self.warn_about_apple_deployment_target(&format!(
                             "iOS deployment target ({deployment_target_ver}) too low, it will be increased"
                         ));
                         return None;
@@ -6307,22 +6347,15 @@ impl Build {
             "visionos" => "1.0",
             os => unreachable!("unknown Apple OS: {}", os),
         };
-        let version = deployment_from_env()
+        deployment_from_env()
             .and_then(maybe_cpp_version_baseline)
-            .or_else(default_deployment_from_sdk)
+            .or_else(|| self.apple_sdk_version(target.apple_sdk_name()))
             .unwrap_or_else(|| {
                 let fallback: Arc<str> = fallback.into();
                 // Too low for C++ only on x86_64 macOS, where the SDK's target
                 // definitions handle it.
                 maybe_cpp_version_baseline(fallback.clone()).unwrap_or(fallback)
-            });
-
-        self.build_cache
-            .apple_versions_cache
-            .unpoisoned_write()
-            .insert(sdk, version.clone());
-
-        version
+            })
     }
 
     fn wasm_musl_sysroot(&self) -> Result<&Arc<OsStr>, Error> {

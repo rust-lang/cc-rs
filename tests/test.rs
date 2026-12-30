@@ -6001,6 +6001,161 @@ fn build_env_last_value_wins() {
     test.cmd(0).must_have("-mmacosx-version-min=12.0");
 }
 
+/// Clones share what `xcrun` said, but each `Build` works out its own
+/// deployment target from its environment, target and language.
+#[test]
+fn apple_deployment_target_is_per_build() {
+    #[track_caller]
+    fn must_pass(build: &cc::Build, flag: &str) {
+        let tool = build.get_compiler();
+        assert!(
+            tool.args().iter().any(|arg| arg == flag),
+            "no {flag:?} in {:?}",
+            tool.args()
+        );
+    }
+
+    let mut test = Test::clang();
+    test.env.set("SDKROOT", test.td.path());
+    test.env.set("IPHONEOS_DEPLOYMENT_TARGET", "14.0");
+    test.env.set("MACOSX_DEPLOYMENT_TARGET", "11.0");
+    let mut ios = test.gcc();
+    ios.compiler("clang")
+        .target("aarch64-apple-ios")
+        .host("aarch64-apple-darwin");
+
+    must_pass(&ios, "-miphoneos-version-min=14.0");
+    let mut newer = ios.clone();
+    newer.env("IPHONEOS_DEPLOYMENT_TARGET", "15.0");
+    must_pass(&newer, "-miphoneos-version-min=15.0");
+    must_pass(&ios, "-miphoneos-version-min=14.0");
+
+    // Mac Catalyst uses the macOS SDK with the deployment target of iOS.
+    let mut macos = ios.clone();
+    macos.target("aarch64-apple-darwin");
+    must_pass(&macos, "-mmacosx-version-min=11.0");
+    let mut catalyst = macos.clone();
+    catalyst.target("aarch64-apple-ios-macabi");
+    must_pass(&catalyst, "--target=arm64-apple-ios14.0-macabi");
+    must_pass(&macos, "-mmacosx-version-min=11.0");
+}
+
+#[test]
+fn apple_sdkroot_is_per_build() {
+    #[track_caller]
+    fn must_use(build: &cc::Build, sdk: &std::path::Path) {
+        let tool = build.get_compiler();
+        assert!(
+            tool.args()
+                .windows(2)
+                .any(|args| args[0] == "-isysroot" && args[1] == sdk),
+            "no {sdk:?} in {:?}",
+            tool.args()
+        );
+    }
+
+    let test = Test::clang();
+    let sdks = ["first", "second"].map(|name| {
+        let sdk = test.td.path().join(name);
+        std::fs::create_dir(&sdk).unwrap();
+        sdk
+    });
+    let mut first = test.gcc();
+    first
+        .compiler("clang")
+        .target("aarch64-apple-ios")
+        .host("aarch64-apple-darwin")
+        .env("IPHONEOS_DEPLOYMENT_TARGET", "14.0")
+        .env("SDKROOT", &sdks[0]);
+    must_use(&first, &sdks[0]);
+
+    let mut second = first.clone();
+    second.env("SDKROOT", &sdks[1]);
+    must_use(&second, &sdks[1]);
+    must_use(&first, &sdks[0]);
+}
+
+/// `xcrun` runs once for each environment, also if it fails, and the warning
+/// about a deployment target too low for C++ is printed once.
+#[cfg(unix)]
+#[test]
+fn xcrun_is_asked_once_per_environment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut test = Test::clang();
+    test.env.remove("SDKROOT");
+    test.env.remove("DEVELOPER_DIR");
+    let xcrun = test.td.path().join("xcrun");
+    let log = test.td.path().join("xcrun.log");
+    std::fs::write(
+        &xcrun,
+        "#!/bin/sh\n\
+        echo \"$1\" >> \"$CC_TEST_XCRUN_LOG\"\n\
+        test \"$DEVELOPER_DIR\" != broken || test \"$1\" != --show-sdk-version || exit 1\n\
+        case \"$1\" in\n\
+        --show-sdk-version) echo \"${DEVELOPER_DIR:-13.0}\" ;;\n\
+        --show-sdk-path) echo \"/sdk/${DEVELOPER_DIR:-13.0}\" ;;\n\
+        esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let calls = |arg: &str| {
+        let log = std::fs::read_to_string(&log).unwrap();
+        log.lines().filter(|line| *line == arg).count()
+    };
+
+    let messages = std::sync::Arc::new(CrossCompileLog::default());
+    let mut c = test.gcc();
+    c.compiler("clang")
+        .target("x86_64-apple-ios-macabi")
+        .host("aarch64-apple-darwin")
+        .message_logger(Some(messages.clone()))
+        .env("CC_TEST_XCRUN_LOG", &log)
+        .env("IPHONEOS_DEPLOYMENT_TARGET", "6.0");
+    let target = |build: &cc::Build| {
+        let tool = build.get_compiler();
+        let mut args = tool.args().iter().map(|arg| arg.to_str().unwrap());
+        let target = args.find(|arg| arg.starts_with("--target=")).unwrap();
+        let sdk = args.skip_while(|arg| *arg != "-isysroot").nth(1).unwrap();
+        (target.to_owned(), sdk.to_owned())
+    };
+    let expected = |version: &str, sdk: &str| {
+        (
+            format!("--target=x86_64-apple-ios{version}-macabi"),
+            format!("/sdk/{sdk}"),
+        )
+    };
+
+    // Only C++ needs a newer deployment target, taken from the SDK.
+    assert_eq!(target(&c), expected("6.0", "13.0"));
+    let mut cpp = c.clone();
+    cpp.cpp(true).compiler("clang++");
+    for _ in 0..2 {
+        assert_eq!(target(&cpp), expected("13.0", "13.0"));
+    }
+    assert!(cpp.is_flag_supported("-Wprobed").unwrap());
+    assert_eq!(calls("--show-sdk-version"), 1);
+    assert_eq!(calls("--show-sdk-path"), 1);
+    let warnings = {
+        let messages = messages.0.lock().unwrap();
+        let too_low = |m: &&(bool, String)| m.1.contains("too low");
+        messages.iter().filter(too_low).count()
+    };
+    assert_eq!(warnings, 1);
+
+    let mut other = cpp.clone();
+    other.env("DEVELOPER_DIR", "14.0");
+    assert_eq!(target(&other), expected("14.0", "14.0"));
+    assert_eq!(calls("--show-sdk-version"), 2);
+
+    let mut broken = cpp.clone();
+    broken.env("DEVELOPER_DIR", "broken");
+    for _ in 0..2 {
+        assert_eq!(target(&broken), expected("7.0", "broken"));
+    }
+    assert_eq!(calls("--show-sdk-version"), 3);
+}
+
 #[derive(Default)]
 struct CrossCompileLog(std::sync::Mutex<Vec<(bool, String)>>);
 
