@@ -3091,6 +3091,9 @@ fn compiler_stderr_forwarded_once_per_line() {
                     "--exact",
                     "compiler_stderr_forwarded_once_per_line",
                     "--nocapture",
+                    // With one test thread, libtest would prefix the first cargo: line
+                    // with "test <name> ... " and make it look like a joined line.
+                    "--quiet",
                 ]),
         );
         assert!(output.status.success(), "subprocess failed: {:?}", output);
