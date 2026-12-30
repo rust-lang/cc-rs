@@ -2831,11 +2831,16 @@ impl Build {
         let mut cargo_output = self.cargo_output.clone();
         if !self.cuda && self.get_is_cross_compile().unwrap_or(false) {
             let target = self.get_raw_target()?;
-            if compiler.is_like_clang() {
-                cargo_output.cross_compile_target = Some(CrossCompileTarget::Clang(target.into()));
-            } else if compiler.is_like_gnu() && self.get_target()?.arch == "arm" {
-                cargo_output.cross_compile_target = Some(CrossCompileTarget::GnuArm(target.into()));
-            }
+            let family = if compiler.is_like_clang() {
+                Some(CrossCompiler::Clang)
+            } else if compiler.is_like_gnu() {
+                Some(CrossCompiler::Gnu {
+                    arm: self.get_target()?.arch == "arm",
+                })
+            } else {
+                None
+            };
+            cargo_output.cross_compile_target = family.map(|family| (target.into(), family));
         }
         // Likewise for the assembler of `.asm` files, once the first one needs it.
         let mut msvc_asm_tool = None;

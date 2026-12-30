@@ -5966,13 +5966,18 @@ impl cc::BuildMessageLogger for CrossCompileLog {
     }
 }
 
-/// Cross-compilation advice follows a failed Clang standard-header include,
+/// Cross-compilation advice follows a failed standard-header include,
 /// without blaming ordinary source errors or leaking between child commands.
 #[test]
 fn cross_compile_missing_header_hint() {
+    check_missing_header_hint("clang", "'stdio.h' file not found");
+    check_missing_header_hint("cc", "stdio.h: No such file or directory");
+}
+
+fn check_missing_header_hint(driver: &str, message: &str) {
     use std::sync::Arc;
     let diagnostic = format!(
-        "{}:1:10: fatal error: 'stdio.h' file not found\r\n",
+        "{}:1:10: fatal error: {message}\r\n",
         "long-path/".repeat(30)
     );
     for mode in [
@@ -5980,6 +5985,7 @@ fn cross_compile_missing_header_hint() {
         "gnu-header",
         "sys-header",
         "asm-header",
+        "arm",
         "prefix-only",
         "near-prefix",
         "absolute-header",
@@ -5992,32 +5998,34 @@ fn cross_compile_missing_header_hint() {
         "project-header",
         "syntax",
         "source-excerpt",
-        "gnu",
+        "other-compiler",
         "warnings-disabled",
         "probe",
         "archive",
         "mixed",
     ] {
-        let test = if mode == "gnu" {
+        let driver = match (mode, driver) {
+            ("other-compiler", "clang") => "cc",
+            ("other-compiler", _) => "clang",
+            _ => driver,
+        };
+        let test = if driver == "cc" {
             Test::gnu()
         } else {
             Test::clang()
         };
+        let target = match mode {
+            "native" => "x86_64-unknown-linux-gnu",
+            "arm" => "armv7-unknown-linux-gnueabihf",
+            _ => "aarch64-unknown-linux-gnu",
+        };
         let messages = Arc::new(CrossCompileLog::default());
         let mut build = test.gcc();
         build
-            .compiler(
-                test.td
-                    .path()
-                    .join(if mode == "gnu" { "cc" } else { "clang" }),
-            )
+            .compiler(test.td.path().join(driver))
             .archiver(test.td.path().join("ar"))
             .host("x86_64-unknown-linux-gnu")
-            .target(if mode == "native" {
-                "x86_64-unknown-linux-gnu"
-            } else {
-                "aarch64-unknown-linux-gnu"
-            })
+            .target(target)
             .file("bad.c")
             .cargo_metadata(false)
             .cargo_warnings(mode != "warnings-disabled")
@@ -6038,9 +6046,7 @@ fn cross_compile_missing_header_hint() {
         let text = match mode {
             "project-header" => diagnostic.replace("stdio.h", "project.h"),
             "syntax" => "bad.c:1:10: error: expected expression\n".to_owned(),
-            "source-excerpt" => {
-                "    1 | // example.c:1:10: fatal error: 'stdio.h' file not found\n".to_owned()
-            }
+            "source-excerpt" => format!("    1 | // {diagnostic}"),
             "unterminated" => diagnostic.trim_end().to_owned(),
             _ => diagnostic.clone(),
         };
@@ -6104,13 +6110,15 @@ fn cross_compile_missing_header_hint() {
                 | "gnu-header"
                 | "sys-header"
                 | "asm-header"
+                | "arm"
         );
         assert_eq!(hints.len(), usize::from(expected), "{mode}: {log:?}");
         if expected {
-            assert!(hints[0].1.contains("aarch64-unknown-linux-gnu"));
+            assert!(hints[0].1.contains(target));
+            assert!(hints[0].1.contains("target C library headers"));
             assert!(
-                log.iter().any(|(general, text)| !general
-                    && text.contains(&format!("fatal error: '{header}' file not found"))),
+                log.iter()
+                    .any(|(general, text)| !general && text.contains(diagnostic.trim_end())),
                 "{mode}: original diagnostic lost"
             );
         }
