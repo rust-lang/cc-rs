@@ -3768,7 +3768,12 @@ impl Build {
                             cmd.push_args(&["-march=rv32gc", "-mabi=ilp32d"]);
                         } else {
                             cmd.args.push(format!("-march=rv{arch}").into());
-                            cmd.push_arg_str("-mabi=ilp32");
+                            // RV32E has only 16 integer registers and requires the reduced ABI.
+                            cmd.push_arg_str(if arch.starts_with("32e") {
+                                "-mabi=ilp32e"
+                            } else {
+                                "-mabi=ilp32"
+                            });
                         }
                     } else {
                         cmd.push_arg_str("-mcmodel=medany");
@@ -5651,6 +5656,9 @@ impl Build {
             "i686-unknown-linux-gnu",
             &["i686-linux-gnu", "x86_64-linux-gnu"],
         ),
+        ("riscv32e-unknown-none-elf", Self::RISCV32_ELF),
+        ("riscv32em-unknown-none-elf", Self::RISCV32_ELF),
+        ("riscv32emc-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32i-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32im-unknown-none-elf", Self::RISCV32_ELF),
         ("riscv32ima-unknown-none-elf", Self::RISCV32_ELF),
