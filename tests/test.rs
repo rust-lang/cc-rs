@@ -803,13 +803,33 @@ fn msvc_flag_that_fails_in_parallel_is_probed_again() {
         .must_have("-Wflag-does-not-exist");
 }
 
+/// `try_get_compiler` works without the compiler, and compiling names it.
+#[test]
+fn flags_if_supported_with_a_missing_compiler() {
+    let test = Test::gnu();
+    for flags in [&["-Wfirst"][..], &["-Wfirst", "-Wsecond"]] {
+        let mut build = test.gcc();
+        build
+            .compiler(test.td.path().join("missing-cc"))
+            .file("foo.c");
+        for flag in flags {
+            build.flag_if_supported(flag);
+        }
+        build.try_get_compiler().unwrap();
+        let err = build.try_compile("foo").unwrap_err().to_string();
+        assert!(err.contains("failed to find tool"), "{err}");
+        assert!(err.contains("missing-cc"), "{err}");
+    }
+}
+
 #[test]
 fn flags_if_supported_with_a_relative_compiler_path() {
     let test = Test::gnu();
     let compiler = test.td.path().join("cc");
-    let relative = compiler
-        .strip_prefix(std::env::current_dir().unwrap())
-        .unwrap();
+    let Ok(relative) = compiler.strip_prefix(std::env::current_dir().unwrap()) else {
+        // The target directory is somewhere else, so there is no such path.
+        return;
+    };
     let tool = test
         .gcc()
         .compiler(relative)

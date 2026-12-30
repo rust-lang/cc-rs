@@ -3367,8 +3367,11 @@ impl Build {
                 BuildFlag::Always(_) => None,
             })
             .collect();
-        let supported_flags =
-            self.is_flags_supported_inner(&optional_flags, &cmd, &target, &mut flag_support_key)?;
+        // If the check can't run, for example because the compiler is missing,
+        // the flags are left out. Compiling then reports what is wrong.
+        let supported_flags = self
+            .is_flags_supported_inner(&optional_flags, &cmd, &target, &mut flag_support_key)
+            .unwrap_or_default();
         for flag in flags {
             match flag {
                 BuildFlag::Always(flag) => cmd.args.push((**flag).into()),
