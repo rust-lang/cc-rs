@@ -743,6 +743,110 @@ fn gnu_flag_if_supported() {
         .must_not_have("-Wflag-does-not-exist");
 }
 
+#[test]
+fn several_flags_if_supported_are_each_probed_once_and_keep_their_order() {
+    let mut test = Test::gnu();
+    test.collect_flag_supported_probes();
+    test.gcc()
+        .flag_if_supported("-Wfirst")
+        .flag_if_supported("-Wsecond")
+        .flag_if_supported("-Wfirst")
+        .flag_if_supported("-Wthird")
+        .file("foo.c")
+        .compile("foo");
+
+    let mut probed: Vec<String> = (0..3)
+        .flat_map(|i| test.get_flag_supported_probes(i).args)
+        .filter(|arg| ["-Wfirst", "-Wsecond", "-Wthird"].contains(&arg.as_str()))
+        .collect();
+    probed.sort();
+    assert_eq!(probed, ["-Wfirst", "-Wsecond", "-Wthird"]);
+
+    let compile = test.cmd(0);
+    let passed: Vec<&str> = compile
+        .args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| ["-Wfirst", "-Wsecond", "-Wthird"].contains(arg))
+        .collect();
+    assert_eq!(passed, ["-Wfirst", "-Wsecond", "-Wfirst", "-Wthird"]);
+}
+
+#[test]
+fn msvc_flag_probes_serialize_pdb_writes() {
+    let mut test = Test::msvc();
+    test.collect_flag_supported_probes();
+    test.gcc()
+        .flag_if_supported("-W4")
+        .flag_if_supported("-WX")
+        .try_get_compiler()
+        .unwrap();
+
+    for i in 0..2 {
+        test.get_flag_supported_probes(i).must_have("-FS");
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn msvc_flag_that_fails_in_parallel_is_probed_again() {
+    let mut test = Test::msvc();
+    test.collect_flag_supported_probes();
+    test.gcc()
+        .env("CC_SHIM_FAIL_IF_ARG", "-Wflag-does-not-exist")
+        .flag_if_supported("-W4")
+        .flag_if_supported("-Wflag-does-not-exist")
+        .try_get_compiler()
+        .unwrap();
+
+    test.get_flag_supported_probes(2)
+        .must_have("-Wflag-does-not-exist");
+}
+
+/// `try_get_compiler` works without the compiler, and compiling names it.
+#[test]
+fn flags_if_supported_with_a_missing_compiler() {
+    let test = Test::gnu();
+    for flags in [&["-Wfirst"][..], &["-Wfirst", "-Wsecond"]] {
+        let mut build = test.gcc();
+        build
+            .compiler(test.td.path().join("missing-cc"))
+            .file("foo.c");
+        for flag in flags {
+            build.flag_if_supported(flag);
+        }
+        build.try_get_compiler().unwrap();
+        let err = build.try_compile("foo").unwrap_err().to_string();
+        assert!(err.contains("failed to find tool"), "{err}");
+        assert!(err.contains("missing-cc"), "{err}");
+    }
+}
+
+#[test]
+fn flags_if_supported_with_a_relative_compiler_path() {
+    let test = Test::gnu();
+    let compiler = test.td.path().join("cc");
+    let Ok(relative) = compiler.strip_prefix(std::env::current_dir().unwrap()) else {
+        // The target directory is somewhere else, so there is no such path.
+        return;
+    };
+    let tool = test
+        .gcc()
+        .compiler(relative)
+        .flag_if_supported("-Wfirst")
+        .flag_if_supported("-Wsecond")
+        .try_get_compiler()
+        .unwrap();
+
+    for flag in ["-Wfirst", "-Wsecond"] {
+        assert!(
+            tool.args().iter().any(|arg| arg == flag),
+            "{:?}",
+            tool.args()
+        );
+    }
+}
+
 /// `flag` and `flag_if_supported` reach the command line in the order they
 /// were called in.
 /// <https://github.com/rust-lang/cc-rs/issues/855>

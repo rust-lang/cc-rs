@@ -4,4 +4,4 @@ mod job_token;
 mod reactor;
 pub(crate) mod stderr;
 
-pub(crate) use command_runner::run_commands_in_parallel;
+pub(crate) use command_runner::{run_commands_in_parallel, run_jobs_in_parallel};

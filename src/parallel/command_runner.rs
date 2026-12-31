@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
 };
 
 use crate::{
@@ -27,22 +27,14 @@ fn try_wait_on_child(
     cmd: &Command,
     child: &mut Child,
     stderr_forwarder: &mut StderrForwarder,
-    cargo_output: &CargoOutput,
-) -> Result<Option<()>, Error> {
+) -> Result<Option<ExitStatus>, Error> {
     stderr_forwarder.forward_available(cmd);
 
     match child.try_wait() {
         Ok(Some(status)) => {
             stderr_forwarder.forward_all(cmd);
 
-            cargo_output.print_debug(&status);
-
-            if status.success() {
-                Ok(Some(()))
-            } else {
-                stderr_forwarder.print_failure_hint();
-                Err(cargo_output.command_failed(cmd, status))
-            }
+            Ok(Some(status))
         }
         Ok(None) => Ok(None),
         Err(e) => {
@@ -58,9 +50,34 @@ fn try_wait_on_child(
     }
 }
 
+/// Called with the position of the finished command in the iterator.
+type Finish<'a> =
+    dyn FnMut(&Command, usize, ExitStatus, &StderrForwarder) -> Result<(), Error> + 'a;
+
 pub(crate) fn run_commands_in_parallel(
     cargo_output: &CargoOutput,
     cmds: &mut dyn Iterator<Item = Result<Command, Error>>,
+) -> Result<(), Error> {
+    run_jobs_in_parallel(
+        cargo_output,
+        cmds,
+        &mut |cmd, _, status, stderr_forwarder| {
+            cargo_output.print_debug(&status);
+
+            if status.success() {
+                Ok(())
+            } else {
+                stderr_forwarder.print_failure_hint();
+                Err(cargo_output.command_failed(cmd, status))
+            }
+        },
+    )
+}
+
+pub(crate) fn run_jobs_in_parallel(
+    cargo_output: &CargoOutput,
+    cmds: &mut dyn Iterator<Item = Result<Command, Error>>,
+    finish: &mut Finish<'_>,
 ) -> Result<(), Error> {
     // When compiling objects in parallel we do a few dirty tricks to speed
     // things up:
@@ -91,6 +108,7 @@ pub(crate) fn run_commands_in_parallel(
         ChildRegistration<'_>,
         KillOnDrop,
         job_token::JobToken,
+        Option<usize>,
     )>::new());
     let is_disconnected = Cell::new(false);
     let has_made_progress = Cell::new(false);
@@ -108,14 +126,25 @@ pub(crate) fn run_commands_in_parallel(
 
             let pendings_is_empty = cell_modify(&pendings, |pendings| {
                 // Try waiting on them.
-                pendings.retain_mut(|(cmd, stderr_registration, _, child, _token)| {
-                    match try_wait_on_child(cmd, &mut child.0, &mut child.1, cargo_output) {
-                        Ok(Some(())) => {
+                pendings.retain_mut(|(cmd, stderr_registration, _, child, _token, index)| {
+                    let finished = try_wait_on_child(cmd, &mut child.0, &mut child.1).and_then(
+                        |status| match (status, index.take()) {
+                            (Some(status), Some(i)) => {
+                                finish(cmd, i, status, &child.1).map(|()| true)
+                            }
+                            (_, i) => {
+                                *index = i;
+                                Ok(false)
+                            }
+                        },
+                    );
+                    match finished {
+                        Ok(true) => {
                             // Task done, remove the entry
                             has_made_progress.set(true);
                             false
                         }
-                        Ok(None) => {
+                        Ok(false) => {
                             // Task still not finished, keep the entry. Once
                             // its stderr is closed there is nothing more to
                             // wait for on it, and keeping it registered
@@ -159,7 +188,7 @@ pub(crate) fn run_commands_in_parallel(
         // Limit our parallelism globally with a jobserver.
         let mut tokens = job_token::ActiveJobTokenServer::new();
 
-        for res in cmds {
+        for (i, res) in cmds.enumerate() {
             let mut cmd = res?;
             let token = tokens.acquire(&reactor).await?;
 
@@ -177,7 +206,14 @@ pub(crate) fn run_commands_in_parallel(
 
             cell_push(
                 &pendings,
-                (cmd, stderr_registration, child_registration, child, token),
+                (
+                    cmd,
+                    stderr_registration,
+                    child_registration,
+                    child,
+                    token,
+                    Some(i),
+                ),
             );
 
             has_made_progress.set(true);

@@ -36,6 +36,8 @@ pub(crate) struct CargoOutput {
     is_detection_cmd: bool,
     pub(crate) cross_compile_target: Option<(Arc<str>, CrossCompiler)>,
     checked_dbg_var: Arc<AtomicBool>,
+    #[cfg(feature = "parallel")]
+    capture_stderr: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +78,8 @@ impl CargoOutput {
             is_detection_cmd: false,
             cross_compile_target: None,
             checked_dbg_var: Arc::new(AtomicBool::new(false)),
+            #[cfg(feature = "parallel")]
+            capture_stderr: false,
         }
     }
 
@@ -95,6 +99,16 @@ impl CargoOutput {
             quiet.logger = None;
         }
         quiet
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn for_parallel_probe(&self) -> Self {
+        let mut probe = self.clone();
+        probe.warnings = false;
+        probe.logger = None;
+        probe.output = OutputKind::Discard;
+        probe.capture_stderr = true;
+        probe
     }
 
     pub(crate) fn print_metadata(&self, s: &dyn Display) {
@@ -175,6 +189,10 @@ impl CargoOutput {
     }
 
     fn stdio_for_warnings(&self) -> Stdio {
+        #[cfg(feature = "parallel")]
+        if self.capture_stderr {
+            return Stdio::piped();
+        }
         if self.warnings || self.logger.is_some() {
             Stdio::piped()
         } else {
@@ -198,6 +216,10 @@ pub(crate) struct StderrForwarder {
     is_non_blocking: bool,
     #[cfg(feature = "parallel")]
     bytes_available_failed: bool,
+    #[cfg(feature = "parallel")]
+    has_read_output: bool,
+    #[cfg(feature = "parallel")]
+    read_failed: bool,
     /// number of bytes buffered in inner
     bytes_buffered: usize,
     failure_hint: Option<FailureHint>,
@@ -219,6 +241,10 @@ impl StderrForwarder {
             is_non_blocking: false,
             #[cfg(feature = "parallel")]
             bytes_available_failed: false,
+            #[cfg(feature = "parallel")]
+            has_read_output: false,
+            #[cfg(feature = "parallel")]
+            read_failed: false,
         }
     }
 
@@ -241,6 +267,11 @@ impl StderrForwarder {
     #[cfg(feature = "parallel")]
     pub(crate) fn stderr(&self) -> Option<&ChildStderr> {
         self.inner.as_ref().map(|inner| &inner.0)
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) fn captured_output(&self) -> Option<bool> {
+        (!self.read_failed).then_some(self.has_read_output)
     }
 
     /// Forward the stderr of `cmd` that is available.
@@ -323,6 +354,10 @@ impl StderrForwarder {
                 }
                 Ok(bytes_read) if bytes_read != 0 => {
                     self.bytes_buffered += bytes_read;
+                    #[cfg(feature = "parallel")]
+                    {
+                        self.has_read_output = true;
+                    }
                     let mut consumed = 0;
                     for line in buffer[..self.bytes_buffered].split_inclusive(|&b| b == b'\n') {
                         // Only forward complete lines, leave the rest in the buffer.
@@ -343,6 +378,10 @@ impl StderrForwarder {
                         forward(&buffer[..self.bytes_buffered]);
                     }
                     if let Err(err) = res {
+                        #[cfg(feature = "parallel")]
+                        {
+                            self.read_failed = true;
+                        }
                         self.cargo_output.print_warning(&format_args!(
                             "Failed to read from child stderr: {err}"
                         ));
