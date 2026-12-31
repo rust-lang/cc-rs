@@ -5047,6 +5047,77 @@ fn find_working_gnu_prefix_uses_build_env_path() {
         .must_have("--version");
 }
 
+#[test]
+fn which_uses_build_env_path_for_preferred_clang() {
+    let mut test = Test::clang();
+    for var in [
+        "CC",
+        "TARGET_CC",
+        "HOST_CC",
+        "CC_x86_64-unknown-linux-gnu",
+        "CC_x86_64_unknown_linux_gnu",
+        "CROSS_COMPILE",
+        "RUSTC_LINKER",
+        "RUSTFLAGS",
+    ] {
+        test.env.remove(var);
+    }
+    let empty_path = test.td.path().join("empty");
+    std::fs::create_dir(&empty_path).unwrap();
+    test.env.set("PATH", &empty_path);
+    test.env.set("TARGET", "x86_64-unknown-linux-gnu");
+    test.env.set("HOST", "x86_64-unknown-linux-gnu");
+    test.env
+        .set("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto");
+
+    let mut build = test.gcc();
+    build
+        .target("x86_64-unknown-linux-gnu")
+        .host("x86_64-unknown-linux-gnu")
+        .env("PATH", test.td.path());
+
+    let expected = test
+        .td
+        .path()
+        .join(format!("clang{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(build.get_compiler().path(), expected.as_path());
+}
+
+#[test]
+fn which_uses_build_env_path_for_clang_cl_llvm_lib() {
+    let mut test = Test::gnu();
+    for var in [
+        "AR",
+        "TARGET_AR",
+        "HOST_AR",
+        "AR_x86_64-pc-windows-msvc",
+        "AR_x86_64_pc_windows_msvc",
+        "CC",
+        "TARGET_CC",
+        "CC_x86_64-pc-windows-msvc",
+        "CC_x86_64_pc_windows_msvc",
+    ] {
+        test.env.remove(var);
+    }
+    let empty_path = test.td.path().join("empty");
+    std::fs::create_dir(&empty_path).unwrap();
+    test.env.set("PATH", &empty_path);
+    test.shim("clang-cl").shim("llvm-lib");
+
+    let mut build = test.gcc();
+    build
+        .target("x86_64-pc-windows-msvc")
+        .host("x86_64-unknown-linux-gnu")
+        .compiler("clang-cl")
+        .env("PATH", test.td.path());
+
+    let expected = test
+        .td
+        .path()
+        .join(format!("llvm-lib{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(build.get_archiver().get_program(), expected.as_os_str());
+}
+
 /// Compiler family detection runs the compiler in the snapshot too.
 #[test]
 fn env_snapshot_reaches_family_detection() {
