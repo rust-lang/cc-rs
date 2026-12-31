@@ -3950,6 +3950,13 @@ impl Build {
             }
         }
 
+        // The default code model only reaches addresses within 2 GiB of zero, but
+        // the RAM of most boards starts at 0x80000000. rustc uses this one too.
+        if target.arch == "riscv64" && matches!(target.os, "none" | "nuttx") && !cmd.is_like_msvc()
+        {
+            cmd.push_cc_arg("-mcmodel=medany".into());
+        }
+
         if raw_target == "wasm32v1-none" {
             // `wasm32v1-none` target only exists in `rustc`, so we need to change the compilation flags:
             // https://doc.rust-lang.org/rustc/platform-support/wasm32v1-none.html

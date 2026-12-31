@@ -5122,6 +5122,43 @@ fn gnu_riscv_without_extensions_in_name() {
     }
 }
 
+/// rustc uses the medium code model for these, as their code is often linked
+/// at 0x80000000.
+#[test]
+fn riscv64_bare_metal_code_model() {
+    for (new_test, compiler) in [(Test::gnu as fn() -> Test, "gcc"), (Test::clang, "clang")] {
+        let test = new_test();
+        for (target, medany) in [
+            ("riscv64gc-unknown-none-elf", true),
+            ("riscv64im-unknown-none-elf", true),
+            ("riscv64imac-unknown-nuttx-elf", true),
+            ("riscv32imac-unknown-none-elf", false),
+            ("riscv64gc-unknown-linux-gnu", false),
+        ] {
+            let tool = test
+                .gcc()
+                .target(target)
+                .host("x86_64-unknown-linux-gnu")
+                .compiler(test.td.path().join(compiler))
+                // Comes later, so it takes precedence.
+                .flag("-mcmodel=custom")
+                .try_get_compiler()
+                .unwrap();
+            let models: Vec<_> = tool
+                .args()
+                .iter()
+                .filter_map(|arg| arg.to_str()?.strip_prefix("-mcmodel="))
+                .collect();
+            let expected: &[_] = if medany {
+                &["medany", "custom"]
+            } else {
+                &["custom"]
+            };
+            assert_eq!(models, expected, "{target} with {compiler}");
+        }
+    }
+}
+
 #[test]
 fn nuttx_arm_gnu_toolchain() {
     let mut test = Test::gnu();
