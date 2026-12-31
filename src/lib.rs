@@ -3819,7 +3819,7 @@ impl Build {
                         .get_cargo_env("CARGO_CFG_TARGET_FEATURE")
                         .unwrap_or_default();
                     if features.to_string_lossy().contains("crt-static") {
-                        cmd.push_arg_str("-static");
+                        cmd.push_cc_str("-static");
                     }
                 }
 
@@ -3974,7 +3974,7 @@ impl Build {
         }
 
         if self.static_flag.unwrap_or(false) {
-            cmd.push_arg_str("-static");
+            cmd.push_cc_str("-static");
         }
         if self.shared_flag.unwrap_or(false) {
             cmd.push_arg_str("-shared");

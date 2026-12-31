@@ -376,6 +376,74 @@ fn gnu_x86_64_linux_pins_baseline_cpu_through_nvcc() {
     );
 }
 
+#[test]
+fn gnu_x86_64_linux_passes_crt_static_through_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("TARGET", target);
+    test.env.set("HOST", target);
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    test.env.set("CARGO_CFG_TARGET_FEATURE", "crt-static");
+    let compiler = test
+        .gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .try_get_compiler()
+        .unwrap();
+    let args: Vec<_> = compiler
+        .args()
+        .iter()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-Xcompiler", "-static"]),
+        "{args:?}"
+    );
+    assert!(
+        !args
+            .iter()
+            .enumerate()
+            .any(|(i, arg)| *arg == "-static" && (i == 0 || args[i - 1] != "-Xcompiler")),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn gnu_x86_64_linux_passes_static_flag_through_nvcc() {
+    let target = "x86_64-unknown-linux-gnu";
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("NVCC", test.td.path().join("nvcc"));
+    let compiler = test
+        .gcc()
+        .target(target)
+        .host(target)
+        .cuda(true)
+        .static_flag(true)
+        .try_get_compiler()
+        .unwrap();
+    let args: Vec<_> = compiler
+        .args()
+        .iter()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["-Xcompiler", "-static"]),
+        "{args:?}"
+    );
+    assert!(
+        !args
+            .iter()
+            .enumerate()
+            .any(|(i, arg)| *arg == "-static" && (i == 0 || args[i - 1] != "-Xcompiler")),
+        "{args:?}"
+    );
+}
+
 /// nvcc gets the family of the host compiler it runs, so cc doesn't detect the
 /// family of nvcc itself, which would run nvcc without `-ccbin`.
 #[test]
