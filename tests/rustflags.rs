@@ -44,6 +44,30 @@ fn inherits_rustflags() {
         .must_have("-fstack-protector-strong");
 }
 
+/// GCC and Clang spell the flags that turn vectorization off differently.
+#[test]
+fn inherits_no_vectorize_in_the_compiler_spelling() {
+    const GNU: [&str; 2] = ["-fno-tree-loop-vectorize", "-fno-tree-slp-vectorize"];
+    const CLANG: [&str; 2] = ["-fno-vectorize", "-fno-slp-vectorize"];
+    for (compiler, passed, not_passed) in [("cc", GNU, CLANG), ("clang", CLANG, GNU)] {
+        let mut test = cargo_target(Test::gnu());
+        test.shim("clang");
+        test.env.set("CC", test.td.path().join(compiler));
+        test.env.set(
+            "CARGO_ENCODED_RUSTFLAGS",
+            "-Cno-vectorize-loops\u{1f}-Cno-vectorize-slp",
+        );
+        test.gcc().file("foo.c").compile("foo");
+        let cmd = test.cmd(0);
+        for flag in passed {
+            cmd.must_have(flag);
+        }
+        for flag in not_passed {
+            cmd.must_not_have(flag);
+        }
+    }
+}
+
 #[test]
 fn cuda_inherits_rustflags_through_xcompiler() {
     // nvcc takes only its own options, so it gets the inherited flags after
