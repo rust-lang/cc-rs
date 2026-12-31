@@ -4797,9 +4797,6 @@ fn env_snapshot_reaches_cross_archiver_probe() {
     ] {
         test.process_env.remove(var);
     }
-    // The probe doesn't get `Build::env`, so the shim has to be on the
-    // inherited `PATH`.
-    test.process_env.set("PATH", test.td.path());
     let mut build = test.gcc_with_process_env();
     build
         .target("aarch64-unknown-linux-gnu")
@@ -4862,6 +4859,124 @@ fn env_snapshot_reaches_android_compiler_probe() {
     // Windows it also turns either name into `gcc.exe` or `clang.exe`.
     let name = compiler.path().file_stem().unwrap().to_str().unwrap();
     assert!(name.ends_with("gcc"), "{name}");
+}
+
+#[test]
+fn cross_compile_archiver_and_ranlib_probe_uses_build_env() {
+    let mut test = Test::gnu();
+    for var in [
+        "TARGET",
+        "CROSS_COMPILE",
+        "RUSTC_LINKER",
+        "AR_aarch64-unknown-linux-gnu",
+        "AR_aarch64_unknown_linux_gnu",
+        "TARGET_AR",
+        "RANLIB",
+        "RANLIB_aarch64-unknown-linux-gnu",
+        "RANLIB_aarch64_unknown_linux_gnu",
+        "TARGET_RANLIB",
+    ] {
+        test.env.remove(var);
+    }
+    let empty_path = test.td.path().join("empty");
+    std::fs::create_dir(&empty_path).unwrap();
+    test.env.set("PATH", &empty_path);
+    test.shim("aarch64-linux-gnu-ar")
+        .shim("aarch64-linux-gnu-ranlib");
+    test.collect_ar_detection_probes();
+
+    let mut build = test.gcc();
+    build
+        .target("aarch64-unknown-linux-gnu")
+        .host("x86_64-unknown-linux-gnu")
+        .env("PATH", test.td.path());
+
+    let archiver = build.get_archiver();
+    assert_eq!(archiver.get_program(), "aarch64-linux-gnu-ar");
+    let ranlib = build.get_ranlib();
+    assert_eq!(ranlib.get_program(), "aarch64-linux-gnu-ranlib");
+
+    test.get_ar_detection_probes(0)
+        .must_run("aarch64-linux-gnu-ar")
+        .must_have("--version");
+    test.get_ar_detection_probes(1)
+        .must_run("aarch64-linux-gnu-ranlib")
+        .must_have("--version");
+}
+
+#[test]
+fn cross_compile_gcc_ar_fallback_probe_uses_build_env() {
+    let mut test = Test::gnu();
+    for var in [
+        "TARGET",
+        "CROSS_COMPILE",
+        "RUSTC_LINKER",
+        "AR_aarch64-unknown-linux-gnu",
+        "AR_aarch64_unknown_linux_gnu",
+        "TARGET_AR",
+    ] {
+        test.env.remove(var);
+    }
+    let empty_path = test.td.path().join("empty");
+    std::fs::create_dir(&empty_path).unwrap();
+    test.env.set("PATH", &empty_path);
+    test.shim("aarch64-linux-gnu-gcc")
+        .shim("aarch64-linux-gnu-gcc-ar");
+    test.collect_ar_detection_probes();
+
+    test.gcc()
+        .target("aarch64-unknown-linux-gnu")
+        .host("x86_64-unknown-linux-gnu")
+        .env("PATH", test.td.path())
+        .file("foo.c")
+        .compile("foo");
+
+    test.get_ar_detection_probes(0)
+        .must_run("aarch64-linux-gnu-gcc-ar")
+        .must_have("--version");
+    test.cmd(0).must_run("aarch64-linux-gnu-gcc");
+    test.cmd(1).must_run("aarch64-linux-gnu-gcc-ar");
+}
+
+#[test]
+fn find_working_gnu_prefix_uses_build_env_path() {
+    let mut test = Test::gnu();
+    for var in [
+        "TARGET",
+        "CROSS_COMPILE",
+        "RUSTC_LINKER",
+        "CC_riscv64imac-unknown-none-elf",
+        "CC_riscv64imac_unknown_none_elf",
+        "TARGET_CC",
+        "AR_riscv64imac-unknown-none-elf",
+        "AR_riscv64imac_unknown_none_elf",
+        "TARGET_AR",
+    ] {
+        test.env.remove(var);
+    }
+    let empty_path = test.td.path().join("empty");
+    std::fs::create_dir(&empty_path).unwrap();
+    test.env.set("PATH", &empty_path);
+    test.shim("riscv-none-embed-gcc")
+        .shim("riscv-none-embed-ar");
+    test.collect_ar_detection_probes();
+
+    let mut build = test.gcc();
+    build
+        .target("riscv64imac-unknown-none-elf")
+        .host("x86_64-unknown-linux-gnu")
+        .env("PATH", test.td.path());
+
+    let compiler = build.get_compiler();
+    assert_eq!(
+        compiler.path(),
+        std::path::Path::new("riscv-none-embed-gcc")
+    );
+    let archiver = build.get_archiver();
+    assert_eq!(archiver.get_program(), "riscv-none-embed-ar");
+    test.get_ar_detection_probes(0)
+        .must_run("riscv-none-embed-ar")
+        .must_have("--version");
 }
 
 /// Compiler family detection runs the compiler in the snapshot too.
