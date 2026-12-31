@@ -5121,7 +5121,15 @@ impl Build {
                     self.get_out_dir().ok(),
                 );
                 self.apply_rustc_wrapper_fallback(&mut tool);
-                (tool, None)
+                // Only clang-cl needs `cl.exe`, for its environment below, so
+                // don't search Visual Studio for other compilers. A flag check
+                // compiles a file without headers, so it doesn't need it.
+                let cl_exe = if tool.is_like_clang_cl() && !self.is_flag_check {
+                    self.find_msvc_tools_find_tool(&target, self.msvc_compiler_name(&target))
+                } else {
+                    None
+                };
+                (tool, cl_exe)
             }
             None => self.find_base_compiler(&target, raw_target)?,
         };
@@ -5195,20 +5203,11 @@ impl Build {
         // won't be used. This'll ensure that when the env vars are used to
         // configure for invocations like `clang-cl` we still get a "works out
         // of the box" experience.
-        if tool.family == (ToolFamily::Msvc { clang_cl: true })
-            && tool.env.is_empty()
-            && target.env == "msvc"
-        {
-            // `find_base_compiler` has looked for `cl.exe` already. For a
-            // compiler set with `Build::compiler`, only clang-cl needs the
-            // search, which is slow. A flag check compiles an empty file, so it
-            // doesn't need Visual Studio's headers.
-            let cl_exe = if self.compiler.is_some() && !self.is_flag_check {
-                self.find_msvc_tools_find_tool(&target, self.msvc_compiler_name(&target))
-            } else {
-                cl_exe
-            };
-            if let Some(cl_exe) = cl_exe {
+        if let Some(cl_exe) = cl_exe {
+            if tool.family == (ToolFamily::Msvc { clang_cl: true })
+                && tool.env.is_empty()
+                && target.env == "msvc"
+            {
                 tool.env = cl_exe.env;
             }
         }
