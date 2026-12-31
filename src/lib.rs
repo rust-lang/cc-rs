@@ -3916,7 +3916,7 @@ impl Build {
                     if arch.starts_with("64") {
                         if matches!(
                             target.os,
-                            "linux" | "freebsd" | "netbsd" | "managarm" | "redox"
+                            "linux" | "freebsd" | "netbsd" | "openbsd" | "managarm" | "redox"
                         ) {
                             cmd.push_args(&["-march=rv64gc", "-mabi=lp64d"]);
                         } else {

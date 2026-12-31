@@ -4639,6 +4639,19 @@ fn riscv_bare_metal_gnu_prefixes() {
 }
 
 #[test]
+fn riscv64_bsd_float_abi() {
+    let test = Test::gnu();
+    for target in [
+        "riscv64gc-unknown-freebsd",
+        "riscv64gc-unknown-netbsd",
+        "riscv64gc-unknown-openbsd",
+    ] {
+        let tool = test.gcc().target(target).try_get_compiler().unwrap();
+        assert!(tool.args().iter().any(|a| a == "-mabi=lp64d"), "{target}");
+    }
+}
+
+#[test]
 fn riscv32_bare_metal_float_abi() {
     let test = Test::gnu();
     for (target, abi) in [
