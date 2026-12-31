@@ -625,7 +625,8 @@ enum ProbeKind {
     FamilyDetection,
     /// Checking whether a compiler accepts a flag.
     FlagSupportCheck,
-    /// Detecting the Android NDK archiver or GNU ar response file support.
+    /// Detecting the Android NDK or cross-compile archiver/ranlib, or GNU ar
+    /// response file support.
     ArDetection,
     /// Working out which C++ standard library a compiler uses.
     CppStdlibDetection,

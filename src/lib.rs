@@ -5636,7 +5636,7 @@ impl Build {
                                 .filter_map(|infix| {
                                     let target_p = format!("{prefix}{infix}-{tool}");
                                     let mut cmd = Command::new(&target_p);
-                                    self.env.inherited().apply(&mut cmd);
+                                    cmd.set_ar_detection_env(&self.env);
                                     let status = cmd
                                         .arg("--version")
                                         .stdin(Stdio::null())
@@ -5892,7 +5892,7 @@ impl Build {
         // Loop through PATH entries searching for each toolchain. This ensures that we
         // are more likely to discover the toolchain early on, because chances are good
         // that the desired toolchain is in one of the higher-priority paths.
-        self.get_env("PATH")
+        self.get_env_overridable("PATH")
             .and_then(|path_entries| {
                 env::split_paths(path_entries).find_map(|path_entry| {
                     for prefix in prefixes {
