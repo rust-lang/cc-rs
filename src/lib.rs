@@ -6558,7 +6558,7 @@ impl Build {
         } else {
             path_entries
                 .and_then(find_exe_in_path)
-                .or_else(|| find_exe_in_path(self.get_env("PATH")?))
+                .or_else(|| find_exe_in_path(self.get_env_overridable("PATH")?))
         }
     }
 
