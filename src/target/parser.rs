@@ -80,6 +80,13 @@ impl TargetInfoParserInner {
             env = mem::replace(&mut abi, String::default().into_boxed_str());
         }
 
+        // `rustc` sets this to the OpenBSD version (e.g. `openbsd8.1`), which
+        // changes with every OpenBSD release. We don't need the version, and
+        // it isn't part of the LLVM triple, so ignore it.
+        if &*os == "openbsd" {
+            env = String::default().into_boxed_str();
+        }
+
         Ok(Self {
             full_arch: full_arch.to_string().into_boxed_str(),
             arch,
@@ -493,10 +500,10 @@ impl<'a> TargetInfo<'a> {
 #[allow(unexpected_cfgs)]
 #[allow(clippy::disallowed_methods)]
 mod tests {
-    use std::process::Command;
+    use std::{ffi::OsStr, process::Command};
 
-    use super::TargetInfo;
-    use crate::ErrorKind;
+    use super::{TargetInfo, TargetInfoParser};
+    use crate::{build_env::EnvSnapshot, ErrorKind};
 
     // Test tier 1 targets.
     #[test]
@@ -591,6 +598,11 @@ mod tests {
             target.abi = "";
         }
 
+        // Contains the OpenBSD version, which we ignore.
+        if target.os == "openbsd" {
+            target.env = "";
+        }
+
         target
     }
 
@@ -643,6 +655,33 @@ mod tests {
         if has_failure {
             panic!("failed comparing targets");
         }
+    }
+
+    #[test]
+    fn ignores_openbsd_version_from_cargo() {
+        let vars = [
+            ("TARGET", "x86_64-custom-openbsd"),
+            ("CARGO_CFG_TARGET_ARCH", "x86_64"),
+            ("CARGO_CFG_TARGET_VENDOR", "custom"),
+            ("CARGO_CFG_TARGET_OS", "openbsd"),
+            ("CARGO_CFG_TARGET_ENV", "openbsd8.1"),
+            ("CARGO_CFG_TARGET_ABI", ""),
+        ];
+        let vars = EnvSnapshot::from_vars(
+            &mut vars
+                .iter()
+                .map(|(key, value)| (OsStr::new(key).into(), OsStr::new(value).into())),
+        );
+
+        let parser = TargetInfoParser::default();
+        let target = parser
+            .parse_from_cargo_environment_variables(&vars)
+            .unwrap();
+        assert_eq!(target.env, "");
+        assert_eq!(
+            target.llvm_target("x86_64-custom-openbsd", None),
+            "x86_64-custom-openbsd"
+        );
     }
 
     #[test]
