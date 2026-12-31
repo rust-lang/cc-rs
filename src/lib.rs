@@ -3787,15 +3787,16 @@ impl Build {
                             cmd.push_arg_str("-mabi=lp64");
                         }
                     } else if arch.starts_with("32") {
-                        if raw_target == "riscv32imafc-esp-espidf" {
-                            cmd.push_args(&["-march=rv32imafc", "-mabi=ilp32f"]);
-                        } else if target.os == "linux" {
+                        if target.os == "linux" {
                             cmd.push_args(&["-march=rv32gc", "-mabi=ilp32d"]);
                         } else {
                             cmd.args.push(format!("-march=rv{arch}").into());
                             // RV32E has only 16 integer registers and requires the reduced ABI.
                             cmd.push_arg_str(if arch.starts_with("32e") {
                                 "-mabi=ilp32e"
+                            } else if matches!(arch, "32imafc" | "32imfc") {
+                                // rustc passes `f32` values in floating-point registers here.
+                                "-mabi=ilp32f"
                             } else {
                                 "-mabi=ilp32"
                             });
