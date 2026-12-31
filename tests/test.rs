@@ -5095,6 +5095,30 @@ fn riscv_bare_metal_float_abi() {
     }
 }
 
+/// Some targets don't list their extensions in their name.
+#[test]
+fn gnu_riscv_without_extensions_in_name() {
+    let test = Test::gnu();
+    for (target, expected) in [
+        (
+            "riscv64a23-unknown-linux-gnu",
+            &["-march=rv64gc", "-mabi=lp64d"][..],
+        ),
+        ("riscv64-oe-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+        // GCC rejects `-march=rv64`.
+        ("riscv64-wrs-vxworks", &[]),
+    ] {
+        let tool = test.gcc().target(target).try_get_compiler().unwrap();
+        let flags: Vec<_> = tool
+            .args()
+            .iter()
+            .filter_map(|arg| arg.to_str())
+            .filter(|arg| arg.starts_with("-march=") || arg.starts_with("-mabi="))
+            .collect();
+        assert_eq!(flags, expected, "{target}");
+    }
+}
+
 #[test]
 fn nuttx_arm_gnu_toolchain() {
     let mut test = Test::gnu();

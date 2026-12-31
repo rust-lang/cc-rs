@@ -3936,42 +3936,14 @@ impl Build {
                     }
                 }
 
-                if target.arch == "riscv32" || target.arch == "riscv64" {
-                    // get the 32i/32imac/32imc/64gc/64imac/... part
-                    let arch = &target.full_arch[5..];
-                    if arch.starts_with("64") {
-                        if matches!(
-                            target.os,
-                            "linux" | "freebsd" | "netbsd" | "openbsd" | "managarm" | "redox"
-                        ) {
-                            cmd.push_args(&["-march=rv64gc", "-mabi=lp64d"]);
-                        } else {
-                            cmd.args.push(format!("-march=rv{arch}").into());
-                            cmd.push_arg_str(if arch.starts_with("64gc") {
-                                // rustc passes floats in floating-point registers here.
-                                "-mabi=lp64d"
-                            } else {
-                                "-mabi=lp64"
-                            });
-                        }
-                    } else if arch.starts_with("32") {
-                        if target.os == "linux" {
-                            cmd.push_args(&["-march=rv32gc", "-mabi=ilp32d"]);
-                        } else {
-                            cmd.args.push(format!("-march=rv{arch}").into());
-                            // RV32E has only 16 integer registers and requires the reduced ABI.
-                            cmd.push_arg_str(if arch.starts_with("32e") {
-                                "-mabi=ilp32e"
-                            } else if matches!(arch, "32imafc" | "32imfc") {
-                                // rustc passes `f32` values in floating-point registers here.
-                                "-mabi=ilp32f"
-                            } else {
-                                "-mabi=ilp32"
-                            });
-                        }
-                    } else {
-                        cmd.push_arg_str("-mcmodel=medany");
-                    }
+                // Not every Linux target has its extensions in its name.
+                if target.arch == "riscv32" && target.os == "linux" {
+                    cmd.push_args(&["-march=rv32gc", "-mabi=ilp32d"]);
+                } else if target.arch == "riscv64" && target.os == "linux" {
+                    cmd.push_args(&["-march=rv64gc", "-mabi=lp64d"]);
+                } else if let Some((march, mabi)) = riscv_march_and_mabi(target.full_arch) {
+                    cmd.args.push(format!("-march={march}").into());
+                    cmd.args.push(format!("-mabi={mabi}").into());
                 }
             }
         }
