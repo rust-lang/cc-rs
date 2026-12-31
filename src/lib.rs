@@ -6852,18 +6852,20 @@ fn riscv_march_and_mabi(full_arch: &str) -> Option<(String, &'static str)> {
     }
     // Longer names, such as `zicsr`, come after the single letters.
     let letters = extensions.split(&['_', 's', 'x', 'z'][..]).next()?;
-    let embedded = letters.contains('e');
-    let double = letters.contains(&['d', 'g'][..]);
-    let float = letters.contains('f');
+    // The order matters if a name has several of these letters: `e` has too few
+    // registers for the hard-float ABIs, and `d` includes `f`.
+    let (ilp32, lp64) = if letters.contains('e') {
+        ("ilp32e", "lp64e")
+    } else if letters.contains(&['d', 'g'][..]) {
+        ("ilp32d", "lp64d")
+    } else if letters.contains('f') {
+        ("ilp32f", "lp64f")
+    } else {
+        ("ilp32", "lp64")
+    };
     let mabi = match bits {
-        "32" if embedded => "ilp32e",
-        "32" if double => "ilp32d",
-        "32" if float => "ilp32f",
-        "32" => "ilp32",
-        "64" if embedded => "lp64e",
-        "64" if double => "lp64d",
-        "64" if float => "lp64f",
-        "64" => "lp64",
+        "32" => ilp32,
+        "64" => lp64,
         _ => return None,
     };
     Some((format!("rv{arch}"), mabi))
@@ -7186,6 +7188,7 @@ mod tests {
             ("riscv32imafc", "rv32imafc", "ilp32f"),
             ("riscv32gc", "rv32gc", "ilp32d"),
             ("riscv64e", "rv64e", "lp64e"),
+            ("riscv32ef", "rv32ef", "ilp32e"),
             ("riscv64imac", "rv64imac", "lp64"),
             ("riscv64imafc", "rv64imafc", "lp64f"),
             ("riscv64imafdc", "rv64imafdc", "lp64d"),
