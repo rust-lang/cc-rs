@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.19](https://github.com/rust-lang/cc-rs/compare/find-msvc-tools-v0.1.18...find-msvc-tools-v0.1.19) - 2027-01-01
+
+### Fixed
+
+- *(windows)* find SDK tools by name without the .exe extension ([#2233](https://github.com/rust-lang/cc-rs/pull/2233))
+
 ## [0.1.18](https://github.com/rust-lang/cc-rs/compare/find-msvc-tools-v0.1.17...find-msvc-tools-v0.1.18) - 2026-12-11
 
 ### Fixed

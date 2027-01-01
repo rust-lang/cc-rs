@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.17.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.16.0...cc-v1.17.0) - 2027-01-01
+
+### Added
+
+- explain missing target headers when cross-compiling with GCC ([#2224](https://github.com/rust-lang/cc-rs/pull/2224))
+- suggest checking the cross-compiler when GCC rejects Arm options ([#2209](https://github.com/rust-lang/cc-rs/pull/2209))
+
+### Fixed
+
+- respect Build::env PATH in Build::which ([#2243](https://github.com/rust-lang/cc-rs/pull/2243))
+- pass -static through -Xcompiler for nvcc ([#2241](https://github.com/rust-lang/cc-rs/pull/2241))
+- respect Build::env in cross-compile GNU archiver and prefix probing ([#2242](https://github.com/rust-lang/cc-rs/pull/2242))
+- restore the lp64d ABI for RISC-V OpenBSD with GCC ([#2240](https://github.com/rust-lang/cc-rs/pull/2240))
+- *(target)* ignore the OpenBSD version in target_env ([#2239](https://github.com/rust-lang/cc-rs/pull/2239))
+- pass GCC's own flags for -Cno-vectorize-loops and -slp ([#2237](https://github.com/rust-lang/cc-rs/pull/2237))
+- use the ilp32f ABI for bare-metal riscv32 targets with single-precision floats ([#2234](https://github.com/rust-lang/cc-rs/pull/2234))
+- accept underscores in inherited rustc option names ([#2228](https://github.com/rust-lang/cc-rs/pull/2228))
+- *(windows)* find SDK tools by name without the .exe extension ([#2233](https://github.com/rust-lang/cc-rs/pull/2233))
+- *(apple)* ignore SDKROOT of other platforms on Mac Catalyst ([#2229](https://github.com/rust-lang/cc-rs/pull/2229))
+- *(apple)* don't share the deployment target and `SDKROOT` between clones ([#2231](https://github.com/rust-lang/cc-rs/pull/2231))
+- only use the RUSTC_LINKER prefix for Cargo's target ([#2230](https://github.com/rust-lang/cc-rs/pull/2230))
+- honor the GCC linker prefix on Windows with an explicit .exe suffix ([#2225](https://github.com/rust-lang/cc-rs/pull/2225))
+- use the ESP toolchain and ilp32f for riscv32imafc-esp-espidf ([#2222](https://github.com/rust-lang/cc-rs/pull/2222))
+- select the GNU cross toolchain and ilp32e ABI for RV32E ([#2219](https://github.com/rust-lang/cc-rs/pull/2219))
+- keep object names distinct for non-Unicode source paths ([#2217](https://github.com/rust-lang/cc-rs/pull/2217))
+- recognize more GCC errors for rejected Arm options ([#2218](https://github.com/rust-lang/cc-rs/pull/2218))
+- select arm-none-eabi tools and the correct float ABI for Arm NuttX ([#2212](https://github.com/rust-lang/cc-rs/pull/2212))
+- propagate CUDA compiler errors from fallible link steps ([#2216](https://github.com/rust-lang/cc-rs/pull/2216))
+- print no rerun-if line with `emit_rerun_if_env_changed(false)` ([#2208](https://github.com/rust-lang/cc-rs/pull/2208))
+
+### Other
+
+- check flag_if_supported flags in parallel ([#2199](https://github.com/rust-lang/cc-rs/pull/2199))
+- avoid libtest output on the first Cargo line in the stderr test ([#2223](https://github.com/rust-lang/cc-rs/pull/2223))
+- use a command file for large native MinGW archives with GNU ar ([#2213](https://github.com/rust-lang/cc-rs/pull/2213))
+- overlap Clang driver and Zig checks ([#2207](https://github.com/rust-lang/cc-rs/pull/2207))
+- check the preprocess command on Mac Catalyst ([#2206](https://github.com/rust-lang/cc-rs/pull/2206))
+
 ## [1.16.0](https://github.com/rust-lang/cc-rs/compare/cc-v1.15.0...cc-v1.16.0) - 2026-12-25
 
 ### Added
