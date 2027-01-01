@@ -5175,11 +5175,18 @@ fn which_uses_build_env_path_for_preferred_clang() {
     test.env
         .set("CARGO_ENCODED_RUSTFLAGS", "-Clinker-plugin-lto");
 
+    // A directory with the compiler's name must not hide a later executable.
+    let first = test.td.path().join("first");
+    std::fs::create_dir_all(first.join("clang")).unwrap();
+    #[cfg(windows)]
+    std::fs::create_dir(first.join("clang.exe")).unwrap();
+    let path = std::env::join_paths([first.as_path(), test.td.path()]).unwrap();
+
     let mut build = test.gcc();
     build
         .target("x86_64-unknown-linux-gnu")
         .host("x86_64-unknown-linux-gnu")
-        .env("PATH", test.td.path());
+        .env("PATH", path);
 
     let expected = test
         .td
