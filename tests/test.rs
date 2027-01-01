@@ -6145,6 +6145,10 @@ fn create_archive_and_emit_link_directives_match_compile() {
             .find_map(|line| line.strip_prefix("out-dir: "))
             .unwrap();
         let stdout = stdout.replace(out_dir, "<out-dir>");
+        // On Windows, the shim's current directory uses backslashes even if
+        // Cargo's target directory was specified with forward slashes.
+        #[cfg(windows)]
+        let stdout = stdout.replace(&out_dir.replace('/', "\\"), "<out-dir>");
         stdout
             .lines()
             .filter(|line| {
