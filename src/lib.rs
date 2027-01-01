@@ -5019,7 +5019,7 @@ impl Build {
                     clang.into()
                 } else if target.os == "android" {
                     autodetect_android_compiler(raw_target, gnu, clang, self.env.inherited())
-                } else if target.os == "cloudabi" {
+                } else if matches!(target.os, "cloudabi" | "cosmo") {
                     format!(
                         "{}-{}-{}-{}",
                         target.full_arch, target.vendor, target.os, traditional
