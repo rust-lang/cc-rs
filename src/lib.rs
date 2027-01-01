@@ -1403,6 +1403,8 @@ impl Build {
         if cuda {
             self.cpp = true;
             self.cudart = Some("static".into());
+        } else {
+            self.cudart = None;
         }
         self
     }

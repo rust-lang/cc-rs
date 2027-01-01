@@ -6076,7 +6076,7 @@ fn create_archive_and_emit_link_directives_match_compile() {
         let (case, how) = case.split_once(' ').unwrap();
         // `cuda` builds a CUDA file, which also device-links the archive.
         let cuda = case == "cuda";
-        let target = if cuda {
+        let target = if cuda || case == "cuda-disabled" {
             "x86_64-unknown-linux-gnu"
         } else {
             case
@@ -6100,6 +6100,9 @@ fn create_archive_and_emit_link_directives_match_compile() {
                 .compiler(test.td.path().join("nvcc"))
                 .file("foo.cu");
         } else {
+            if case == "cuda-disabled" {
+                build.cuda(true).cuda(false);
+            }
             build.file("foo.cpp");
             if target != "x86_64-unknown-linux-gnu" && !msvc {
                 build.compiler(test.td.path().join("clang++"));
@@ -6211,6 +6214,10 @@ fn create_archive_and_emit_link_directives_match_compile() {
     ] {
         let compile = run(target, "compile");
         assert_eq!(link_lib_lines(&compile), link_libs, "{target}");
+        if target == "x86_64-unknown-linux-gnu" {
+            // Turning CUDA off must not leave a dependency on its runtime.
+            assert_eq!(link_lib_lines(&run("cuda-disabled", "compile")), link_libs);
+        }
         if target == "cuda" {
             assert!(
                 compile.iter().any(|line| line.contains("--device-link")),
