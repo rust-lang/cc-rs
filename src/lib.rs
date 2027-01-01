@@ -7095,7 +7095,7 @@ impl AsmFileExt {
 }
 
 fn check_exe(exe: PathBuf) -> Option<PathBuf> {
-    if exe.exists() {
+    if exe.is_file() {
         return Some(exe);
     }
     let exe_ext = std::env::consts::EXE_EXTENSION;
@@ -7110,7 +7110,7 @@ fn check_exe(exe: PathBuf) -> Option<PathBuf> {
         buf.push(exe_ext);
         PathBuf::from(buf)
     };
-    with_ext.exists().then_some(with_ext)
+    with_ext.is_file().then_some(with_ext)
 }
 
 #[cfg(test)]
