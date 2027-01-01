@@ -102,22 +102,21 @@ fn probe_source_file(
 /// `args` without the flags that make a GNU-like compiler write a dependency
 /// file (`-M` and the like, also passed as `-Wp,-M...`), and without the file
 /// or target name that follows `-MF`, `-MT`, `-MQ` and `-MJ`.
-fn remove_dependency_output_flags(args: &[OsString]) -> Vec<&OsStr> {
-    args.iter()
-        .fold((Vec::new(), false), |(mut args, drop_next), arg| {
-            if drop_next {
-                return (args, false);
-            }
+fn remove_dependency_output_flags<'a>(args: &mut dyn Iterator<Item = &'a OsStr>) -> Vec<&'a OsStr> {
+    args.fold((Vec::new(), false), |(mut args, drop_next), arg| {
+        if drop_next {
+            return (args, false);
+        }
 
-            let arg_str = arg.to_str().unwrap_or_default();
+        let arg_str = arg.to_str().unwrap_or_default();
 
-            if !(arg_str.starts_with("-M") || arg_str.starts_with("-Wp,-M")) {
-                args.push(arg.as_os_str());
-            }
+        if !(arg_str.starts_with("-M") || arg_str.starts_with("-Wp,-M")) {
+            args.push(arg);
+        }
 
-            (args, matches!(arg_str, "-MF" | "-MT" | "-MQ" | "-MJ"))
-        })
-        .0
+        (args, matches!(arg_str, "-MF" | "-MT" | "-MQ" | "-MJ"))
+    })
+    .0
 }
 
 /// Configuration used to represent an invocation of a C compiler.
@@ -214,9 +213,15 @@ impl Tool {
         cargo_output: &CargoOutput,
         out_dir: Option<&Path>,
     ) -> Self {
-        fn is_zig_cc(path: &Path, env: &BuildEnv, cargo_output: &CargoOutput) -> bool {
+        fn is_zig_cc(
+            path: &Path,
+            args: &[&OsStr],
+            env: &BuildEnv,
+            cargo_output: &CargoOutput,
+        ) -> bool {
             run_output(
                 Command::new(path)
+                    .args(args)
                     .arg("--version")
                     .set_family_detection_env(env),
                 // tool detection issues should always be shown as warnings
@@ -235,7 +240,7 @@ impl Tool {
         fn guess_family_from_stdout(
             stdout: &str,
             path: &Path,
-            args: &[String],
+            args: &[&OsStr],
             env: &BuildEnv,
             cargo_output: &CargoOutput,
         ) -> Result<ToolFamily, Error> {
@@ -274,9 +279,9 @@ impl Tool {
                             && gcc
                             && !vxworks
                             && !cargo_output.debug
-                            && !args.iter().any(|a| a == "--driver-mode=cl")
+                            && !args.iter().any(|a| *a == "--driver-mode=cl")
                         {
-                            zig_cc = Some(is_zig_cc(path, env, cargo_output));
+                            zig_cc = Some(is_zig_cc(path, args, env, cargo_output));
                         }
                         wait_on_child(&help, &mut child, &quiet)
                     })
@@ -288,7 +293,7 @@ impl Tool {
             match (clang, accepts_cl_style_flags, gcc, emscripten, vxworks) {
                 (clang_cl, true, _, false, false) => Ok(ToolFamily::Msvc { clang_cl }),
                 (true, _, _, _, false) | (_, _, _, true, false) => Ok(ToolFamily::Clang {
-                    zig_cc: zig_cc.unwrap_or_else(|| is_zig_cc(path, env, cargo_output)),
+                    zig_cc: zig_cc.unwrap_or_else(|| is_zig_cc(path, args, env, cargo_output)),
                 }),
                 (false, false, true, _, false) | (_, _, _, _, true) => Ok(ToolFamily::Gnu),
                 (false, false, false, false, false) => {
@@ -319,9 +324,36 @@ impl Tool {
             //
             // cc would have to disable warning here to prevent generation of too many warnings.
             let compiler_detect_output = cargo_output.quiet_unless_debug();
+            let is_msvc_like = |p: &Path| {
+                matches!(
+                    p.file_name().map(OsStr::to_string_lossy),
+                    Some(fname)
+                        if fname.contains_ignore_ascii_case("clang-cl")
+                            || fname.ends_with_ignore_ascii_case("cl")
+                            || fname.eq_ignore_ascii_case("cl.exe")
+                )
+            };
+            let msvc_like = is_msvc_like(path)
+                || matches!(
+                    args.first(),
+                    Some(a) if !a.starts_with(['-', '/']) && is_msvc_like(Path::new(a))
+                )
+                || args
+                    .iter()
+                    .rev()
+                    .find_map(|a| a.strip_prefix("--driver-mode="))
+                    == Some("cl");
+            let probe_args: Vec<&OsStr> = if msvc_like {
+                args.iter().map(OsStr::new).collect()
+            } else {
+                remove_dependency_output_flags(&mut args.iter().map(OsStr::new))
+            };
 
             let mut cmd = Command::new(path);
-            cmd.arg("-E").arg(tmp.path()).set_family_detection_env(env);
+            cmd.args(&probe_args)
+                .arg("-E")
+                .arg(tmp.path())
+                .set_family_detection_env(env);
 
             // The -Wslash-u-filename warning is normally part of stdout.
             // But with clang-cl it can be part of stderr instead and exit with a
@@ -340,6 +372,7 @@ impl Tool {
             {
                 run_output(
                     Command::new(path)
+                        .args(&probe_args)
                         .arg("-E")
                         .arg("--")
                         .arg(tmp.path())
@@ -355,7 +388,7 @@ impl Tool {
             };
 
             let stdout = String::from_utf8_lossy(&stdout);
-            guess_family_from_stdout(&stdout, path, args, env, cargo_output)
+            guess_family_from_stdout(&stdout, path, &probe_args, env, cargo_output)
         }
         // The commands below only detect the compiler family, and cc falls
         // back to the compiler's name when they fail.
@@ -398,8 +431,10 @@ impl Tool {
                     if is_clang_cl {
                         ToolFamily::Msvc { clang_cl: true }
                     } else {
+                        let probe_args =
+                            remove_dependency_output_flags(&mut args.iter().map(OsStr::new));
                         ToolFamily::Clang {
-                            zig_cc: is_zig_cc(&path, env, cargo_output),
+                            zig_cc: is_zig_cc(&path, &probe_args, env, cargo_output),
                         }
                     }
                 }
@@ -437,7 +472,7 @@ impl Tool {
         cargo_output: &CargoOutput,
         out_dir: Option<&Path>,
     ) -> Result<bool, Error> {
-        let args = remove_dependency_output_flags(&self.args);
+        let args = remove_dependency_output_flags(&mut self.args.iter().map(OsString::as_os_str));
         let mut cmd = self.command_with_args(&mut args.into_iter());
         let key = CompilerCommandKey::new(
             &mut iter::once(cmd.get_program()).chain(cmd.get_args()),

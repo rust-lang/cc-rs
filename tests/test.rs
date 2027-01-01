@@ -1037,6 +1037,111 @@ fn compiler_family_probes() {
     }
 }
 
+#[test]
+fn compiler_family_probes_pass_compiler_args() {
+    let mut test = Test::gnu();
+    test.shim("wrapper");
+    test.collect_family_detection_probes();
+    test.env
+        .set("CC", "wrapper clang-sub --target=aarch64-linux-gnu");
+    let tool = test
+        .gcc()
+        .env("CC_SHIM_STDOUT_FOR_FAMILY_DETECTION", r#""clang" "gcc""#)
+        .env("CC_SHIM_FAIL_IF_ARG", "-?")
+        .try_get_compiler()
+        .unwrap();
+
+    assert!(tool.is_like_clang());
+    assert_eq!(test.family_detection_probes_must_run("wrapper"), 3);
+
+    let preprocess = test.get_family_detection_probes(0);
+    assert_eq!(
+        &preprocess.args[..3],
+        ["clang-sub", "--target=aarch64-linux-gnu", "-E"]
+    );
+
+    let mut followups = [
+        test.get_family_detection_probes(1).args,
+        test.get_family_detection_probes(2).args,
+    ];
+    followups.sort();
+    assert_eq!(
+        followups,
+        [
+            vec!["clang-sub", "--target=aarch64-linux-gnu", "--version"],
+            vec!["clang-sub", "--target=aarch64-linux-gnu", "-?"],
+        ]
+    );
+}
+
+#[test]
+fn compiler_family_probes_drop_dependency_output_flags() {
+    let mut test = Test::gnu();
+    test.collect_family_detection_probes();
+    test.env.set(
+        "CC",
+        "cc -MD -MF dep.d -MT dep.o -Wp,-MD,wp.d --driver-mode=g++",
+    );
+    let tool = test
+        .gcc()
+        .env("CC_SHIM_STDOUT_FOR_FAMILY_DETECTION", r#""clang" "gcc""#)
+        .env("CC_SHIM_FAIL_IF_ARG", "-?")
+        .try_get_compiler()
+        .unwrap();
+
+    assert!(tool.is_like_clang());
+    assert_eq!(test.family_detection_probes_must_run("cc"), 3);
+    for idx in 0..3 {
+        let probe = test.get_family_detection_probes(idx);
+        probe
+            .must_have("--driver-mode=g++")
+            .must_not_have("-MD")
+            .must_not_have("-MF")
+            .must_not_have("dep.d")
+            .must_not_have("-MT")
+            .must_not_have("dep.o")
+            .must_not_have("-Wp,-MD,wp.d");
+    }
+}
+
+#[test]
+fn compiler_family_probes_preserve_msvc_crt_and_driver_mode() {
+    {
+        let mut test = Test::gnu();
+        test.shim("clang");
+        test.collect_family_detection_probes();
+        test.env.set("CC", "clang -MT --driver-mode=cl");
+        let tool = test
+            .gcc()
+            .env("CC_SHIM_STDOUT_FOR_FAMILY_DETECTION", r#""clang" "gcc""#)
+            .try_get_compiler()
+            .unwrap();
+
+        assert!(tool.is_like_clang_cl());
+        assert_eq!(test.family_detection_probes_must_run("clang"), 2);
+        for idx in 0..2 {
+            test.get_family_detection_probes(idx)
+                .must_have("-MT")
+                .must_have("--driver-mode=cl");
+        }
+    }
+
+    {
+        let mut test = Test::gnu();
+        test.shim("clang-cl");
+        test.collect_family_detection_probes();
+        test.env
+            .set("CC", "clang-cl -MT --target=x86_64-pc-windows-msvc");
+        let tool = test.gcc().try_get_compiler().unwrap();
+
+        assert!(tool.is_like_clang_cl());
+        assert_eq!(test.family_detection_probes_must_run("clang-cl"), 1);
+        test.get_family_detection_probes(0)
+            .must_have("-MT")
+            .must_have("--target=x86_64-pc-windows-msvc");
+    }
+}
+
 /// cc's own probing invocations run in the environment `Build::env` sets up,
 /// and record only the class of probe a test asks for by name.
 /// <https://github.com/rust-lang/cc-rs/issues/1859>
