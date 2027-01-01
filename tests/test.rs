@@ -2349,6 +2349,30 @@ fn out_dir_source_object_name_does_not_depend_on_build_path() {
     assert_eq!(first, second, "object name depends on OUT_DIR location");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_compiler_path() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut test = Test::gnu();
+    let dir = test
+        .td
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"tools \xff"));
+    std::fs::create_dir(&dir).unwrap();
+    let cc = dir.join("gcc");
+    // Run the shim with a UTF-8 argv[0].
+    std::fs::write(&cc, "#!/bin/sh\nexec \"$CC_TEST_SHIM\" \"$@\"\n").unwrap();
+    std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    test.env.set("CC", &cc);
+
+    let mut build = test.gcc();
+    build.env("CC_TEST_SHIM", &test.gcc);
+    assert_eq!(build.get_compiler().path(), cc);
+    build.file("foo.c").try_compile("foo").unwrap();
+}
+
 #[test]
 fn cc_env_vars_not_overridable() {
     let test = Test::gnu();
