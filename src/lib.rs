@@ -3923,7 +3923,12 @@ impl Build {
                             cmd.push_args(&["-march=rv64gc", "-mabi=lp64d"]);
                         } else {
                             cmd.args.push(format!("-march=rv{arch}").into());
-                            cmd.push_arg_str("-mabi=lp64");
+                            cmd.push_arg_str(if arch.starts_with("64gc") {
+                                // rustc passes floats in floating-point registers here.
+                                "-mabi=lp64d"
+                            } else {
+                                "-mabi=lp64"
+                            });
                         }
                     } else if arch.starts_with("32") {
                         if target.os == "linux" {
