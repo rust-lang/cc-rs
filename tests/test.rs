@@ -1104,6 +1104,44 @@ fn compiler_family_probes_drop_dependency_output_flags() {
     }
 }
 
+#[test]
+fn compiler_family_probes_preserve_msvc_crt_and_driver_mode() {
+    {
+        let mut test = Test::gnu();
+        test.shim("clang");
+        test.collect_family_detection_probes();
+        test.env.set("CC", "clang -MT --driver-mode=cl");
+        let tool = test
+            .gcc()
+            .env("CC_SHIM_STDOUT_FOR_FAMILY_DETECTION", r#""clang" "gcc""#)
+            .try_get_compiler()
+            .unwrap();
+
+        assert!(tool.is_like_clang_cl());
+        assert_eq!(test.family_detection_probes_must_run("clang"), 2);
+        for idx in 0..2 {
+            test.get_family_detection_probes(idx)
+                .must_have("-MT")
+                .must_have("--driver-mode=cl");
+        }
+    }
+
+    {
+        let mut test = Test::gnu();
+        test.shim("clang-cl");
+        test.collect_family_detection_probes();
+        test.env
+            .set("CC", "clang-cl -MT --target=x86_64-pc-windows-msvc");
+        let tool = test.gcc().try_get_compiler().unwrap();
+
+        assert!(tool.is_like_clang_cl());
+        assert_eq!(test.family_detection_probes_must_run("clang-cl"), 1);
+        test.get_family_detection_probes(0)
+            .must_have("-MT")
+            .must_have("--target=x86_64-pc-windows-msvc");
+    }
+}
+
 /// cc's own probing invocations run in the environment `Build::env` sets up,
 /// and record only the class of probe a test asks for by name.
 /// <https://github.com/rust-lang/cc-rs/issues/1859>

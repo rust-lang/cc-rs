@@ -102,23 +102,21 @@ fn probe_source_file(
 /// `args` without the flags that make a GNU-like compiler write a dependency
 /// file (`-M` and the like, also passed as `-Wp,-M...`), and without the file
 /// or target name that follows `-MF`, `-MT`, `-MQ` and `-MJ`.
-fn remove_dependency_output_flags<S: AsRef<OsStr>>(args: &[S]) -> Vec<&OsStr> {
-    args.iter()
-        .fold((Vec::new(), false), |(mut args, drop_next), arg| {
-            if drop_next {
-                return (args, false);
-            }
+fn remove_dependency_output_flags<'a>(args: &mut dyn Iterator<Item = &'a OsStr>) -> Vec<&'a OsStr> {
+    args.fold((Vec::new(), false), |(mut args, drop_next), arg| {
+        if drop_next {
+            return (args, false);
+        }
 
-            let arg = arg.as_ref();
-            let arg_str = arg.to_str().unwrap_or_default();
+        let arg_str = arg.to_str().unwrap_or_default();
 
-            if !(arg_str.starts_with("-M") || arg_str.starts_with("-Wp,-M")) {
-                args.push(arg);
-            }
+        if !(arg_str.starts_with("-M") || arg_str.starts_with("-Wp,-M")) {
+            args.push(arg);
+        }
 
-            (args, matches!(arg_str, "-MF" | "-MT" | "-MQ" | "-MJ"))
-        })
-        .0
+        (args, matches!(arg_str, "-MF" | "-MT" | "-MQ" | "-MJ"))
+    })
+    .0
 }
 
 /// Configuration used to represent an invocation of a C compiler.
@@ -326,7 +324,30 @@ impl Tool {
             //
             // cc would have to disable warning here to prevent generation of too many warnings.
             let compiler_detect_output = cargo_output.quiet_unless_debug();
-            let probe_args = remove_dependency_output_flags(args);
+            let is_msvc_like = |p: &Path| {
+                matches!(
+                    p.file_name().map(OsStr::to_string_lossy),
+                    Some(fname)
+                        if fname.contains_ignore_ascii_case("clang-cl")
+                            || fname.ends_with_ignore_ascii_case("cl")
+                            || fname.eq_ignore_ascii_case("cl.exe")
+                )
+            };
+            let msvc_like = is_msvc_like(path)
+                || matches!(
+                    args.first(),
+                    Some(a) if !a.starts_with(['-', '/']) && is_msvc_like(Path::new(a))
+                )
+                || args
+                    .iter()
+                    .rev()
+                    .find_map(|a| a.strip_prefix("--driver-mode="))
+                    == Some("cl");
+            let probe_args: Vec<&OsStr> = if msvc_like {
+                args.iter().map(OsStr::new).collect()
+            } else {
+                remove_dependency_output_flags(&mut args.iter().map(OsStr::new))
+            };
 
             let mut cmd = Command::new(path);
             cmd.args(&probe_args)
@@ -410,7 +431,8 @@ impl Tool {
                     if is_clang_cl {
                         ToolFamily::Msvc { clang_cl: true }
                     } else {
-                        let probe_args = remove_dependency_output_flags(&args);
+                        let probe_args =
+                            remove_dependency_output_flags(&mut args.iter().map(OsStr::new));
                         ToolFamily::Clang {
                             zig_cc: is_zig_cc(&path, &probe_args, env, cargo_output),
                         }
@@ -450,7 +472,7 @@ impl Tool {
         cargo_output: &CargoOutput,
         out_dir: Option<&Path>,
     ) -> Result<bool, Error> {
-        let args = remove_dependency_output_flags(&self.args);
+        let args = remove_dependency_output_flags(&mut self.args.iter().map(OsString::as_os_str));
         let mut cmd = self.command_with_args(&mut args.into_iter());
         let key = CompilerCommandKey::new(
             &mut iter::once(cmd.get_program()).chain(cmd.get_args()),
