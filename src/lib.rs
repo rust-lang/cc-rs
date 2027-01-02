@@ -5284,8 +5284,8 @@ impl Build {
     /// Returns compiler path, optional modifier name from whitelist, and arguments vec
     fn env_tool(&self, name: &str) -> Option<(PathBuf, Option<Cow<'_, OsStr>>, Vec<String>)> {
         let tool = self.getenv_with_target_prefixes(name).ok()?;
-        let tool = tool.to_string_lossy();
-        let tool = tool.trim();
+        // Preserve non-Unicode paths until we know we need to parse arguments.
+        let tool = tool.to_str().map(|s| OsStr::new(s.trim())).unwrap_or(tool);
 
         if tool.is_empty() {
             return None;
@@ -5338,6 +5338,7 @@ impl Build {
             known_wrappers.push(custom_wrapper);
         }
 
+        let tool = tool.to_string_lossy();
         let mut parts = tool.split_whitespace();
         let maybe_wrapper = parts.next()?;
 
