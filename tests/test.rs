@@ -5098,20 +5098,28 @@ fn riscv_bare_metal_float_abi() {
     }
 }
 
-/// Some targets don't list their extensions in their name.
 #[test]
-fn gnu_riscv_without_extensions_in_name() {
+fn gnu_riscv_march_and_mabi() {
     let test = Test::gnu();
     for (target, march, mabi) in [
-        (
-            "riscv64a23-unknown-linux-gnu",
-            "-march=rv64gc",
-            "-mabi=lp64d",
-        ),
-        ("riscv64-oe-linux-gnu", "-march=rv64gc", "-mabi=lp64d"),
-        ("riscv64-unknown-freebsd", "-march=rv64gc", "-mabi=lp64d"),
-        ("riscv64-wrs-vxworks", "-march=rv64gc", "-mabi=lp64d"),
-        ("riscv32-wrs-vxworks", "-march=rv32gc", "-mabi=ilp32d"),
+        ("riscv32gc-unknown-linux-gnu", "rv32gc", "ilp32d"),
+        ("riscv32gc-unknown-linux-musl", "rv32gc", "ilp32d"),
+        ("riscv64gc-unknown-linux-gnu", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-linux-musl", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-freebsd", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-netbsd", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-openbsd", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-redox", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-managarm-mlibc", "rv64gc", "lp64d"),
+        // The name decides, not the OS.
+        ("riscv64imac-unknown-linux-musl", "rv64imac", "lp64"),
+        ("riscv32imac-unknown-linux-musl", "rv32imac", "ilp32"),
+        // These names don't list their extensions.
+        ("riscv64a23-unknown-linux-gnu", "rv64gc", "lp64d"),
+        ("riscv64-oe-linux-gnu", "rv64gc", "lp64d"),
+        ("riscv64-unknown-freebsd", "rv64gc", "lp64d"),
+        ("riscv64-wrs-vxworks", "rv64gc", "lp64d"),
+        ("riscv32-wrs-vxworks", "rv32gc", "ilp32d"),
     ] {
         let tool = test.gcc().target(target).try_get_compiler().unwrap();
         let flags: Vec<_> = tool
@@ -5120,7 +5128,11 @@ fn gnu_riscv_without_extensions_in_name() {
             .filter_map(|arg| arg.to_str())
             .filter(|arg| arg.starts_with("-march=") || arg.starts_with("-mabi="))
             .collect();
-        assert_eq!(flags, [march, mabi], "{target}");
+        assert_eq!(
+            flags,
+            [format!("-march={march}"), format!("-mabi={mabi}")],
+            "{target}"
+        );
     }
 }
 
