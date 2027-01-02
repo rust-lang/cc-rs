@@ -3785,11 +3785,13 @@ impl Build {
                         target.llvm_target(self.get_raw_target()?, version.as_deref());
                     cmd.push_cc_arg(format!("--target={clang_target}").into());
 
-                    // Without an OS in the triple, Clang doesn't know which
-                    // extensions the target has, and compiles for `imac` with
-                    // the soft-float ABI. With one, it takes the OS's defaults,
-                    // which fit rustc's targets.
-                    if !clang_target.contains('-') || target.os == "none" {
+                    // Without an OS it knows in the triple, Clang doesn't know
+                    // which extensions the target has, and compiles for `imac`
+                    // with the soft-float ABI. Otherwise it takes the OS's
+                    // defaults, which fit rustc's targets.
+                    if !clang_target.contains('-')
+                        || matches!(target.os, "none" | "redox" | "managarm")
+                    {
                         if let Some((march, mabi)) = riscv_march_and_mabi(target.full_arch) {
                             cmd.push_cc_arg(format!("-march={march}").into());
                             cmd.push_cc_arg(format!("-mabi={mabi}").into());
@@ -3943,44 +3945,42 @@ impl Build {
                     }
                 }
 
-                if target.arch == "riscv32" || target.arch == "riscv64" {
-                    // get the 32i/32imac/32imc/64gc/64imac/... part
-                    let arch = &target.full_arch[5..];
-                    if arch.starts_with("64") {
-                        if matches!(
-                            target.os,
-                            "linux" | "freebsd" | "netbsd" | "openbsd" | "managarm" | "redox"
-                        ) {
-                            cmd.push_args(&["-march=rv64gc", "-mabi=lp64d"]);
-                        } else {
-                            cmd.args.push(format!("-march=rv{arch}").into());
-                            cmd.push_arg_str(if arch.starts_with("64gc") {
-                                // rustc passes floats in floating-point registers here.
-                                "-mabi=lp64d"
+                // The name of a custom target, such as `riscv-kernel`, may say nothing
+                // about its extensions, so leave those to the compiler.
+                if matches!(target.arch, "riscv32" | "riscv64")
+                    && target.full_arch.starts_with(target.arch)
+                {
+                    let (march, mabi) = match riscv_march_and_mabi(target.full_arch) {
+                        Some((march, mabi)) => (Some(march), mabi),
+                        // A custom bare-metal target, such as `riscv64-kernel`, may
+                        // have no FPU. Pass the ABI, as GCC may default to a
+                        // hard-float one, which fails with `-march=rv64imac`.
+                        None if matches!(target.os, "none" | "nuttx") => {
+                            let soft_float = if target.arch == "riscv32" {
+                                "ilp32"
                             } else {
-                                "-mabi=lp64"
-                            });
+                                "lp64"
+                            };
+                            (None, soft_float)
                         }
-                    } else if arch.starts_with("32") {
-                        if target.os == "linux" {
-                            cmd.push_args(&["-march=rv32gc", "-mabi=ilp32d"]);
-                        } else {
-                            cmd.args.push(format!("-march=rv{arch}").into());
-                            // RV32E has only 16 integer registers and requires the reduced ABI.
-                            cmd.push_arg_str(if arch.starts_with("32e") {
-                                "-mabi=ilp32e"
-                            } else if matches!(arch, "32imafc" | "32imfc") {
-                                // rustc passes `f32` values in floating-point registers here.
-                                "-mabi=ilp32f"
-                            } else {
-                                "-mabi=ilp32"
-                            });
-                        }
-                    } else {
-                        cmd.push_arg_str("-mcmodel=medany");
+                        // rustc's targets that don't list their extensions, such as
+                        // `riscv64-linux-android`, have at least `gc`.
+                        None if target.arch == "riscv32" => (Some("rv32gc".into()), "ilp32d"),
+                        None => (Some("rv64gc".into()), "lp64d"),
+                    };
+                    if let Some(march) = march {
+                        cmd.args.push(format!("-march={march}").into());
                     }
+                    cmd.args.push(format!("-mabi={mabi}").into());
                 }
             }
+        }
+
+        // The default code model only reaches addresses within 2 GiB of zero, but
+        // the RAM of most boards starts at 0x80000000. rustc uses this one too.
+        if target.arch == "riscv64" && matches!(target.os, "none" | "nuttx") && !cmd.is_like_msvc()
+        {
+            cmd.push_cc_arg("-mcmodel=medany".into());
         }
 
         if raw_target == "wasm32v1-none" {

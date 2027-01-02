@@ -2116,9 +2116,9 @@ fn compile_intermediates() {
 }
 
 /// Clang doesn't know the extensions and the ABI of a RISC-V target without an
-/// OS in its triple, so cc passes the ones rustc uses.
+/// OS it knows in its triple, so cc passes the ones rustc uses.
 #[test]
-fn clang_riscv_bare_metal_march_and_mabi() {
+fn clang_riscv_march_and_mabi() {
     for (target, march, mabi) in [
         ("riscv32e-unknown-none-elf", "rv32e", "ilp32e"),
         ("riscv32emc-unknown-none-elf", "rv32emc", "ilp32e"),
@@ -2132,6 +2132,9 @@ fn clang_riscv_bare_metal_march_and_mabi() {
         ("riscv64imac-unknown-none-elf", "rv64imac", "lp64"),
         ("riscv64gc-unknown-none-elf", "rv64gc", "lp64d"),
         ("riscv64gc-unknown-nuttx-elf", "rv64gc", "lp64d"),
+        // Clang doesn't know the defaults of these OSes.
+        ("riscv64gc-unknown-redox", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-managarm-mlibc", "rv64gc", "lp64d"),
         // Not a target of rustc, so cc makes up the triple.
         ("riscv32imc_zba-vendor-none-elf", "rv32imc_zba", "ilp32"),
     ] {
@@ -5092,6 +5095,124 @@ fn riscv_bare_metal_float_abi() {
     ] {
         let tool = test.gcc().target(target).try_get_compiler().unwrap();
         assert!(tool.args().iter().any(|a| a == abi), "{target}");
+    }
+}
+
+#[test]
+fn gnu_riscv_march_and_mabi() {
+    let test = Test::gnu();
+    for (target, march, mabi) in [
+        ("riscv32gc-unknown-linux-gnu", "rv32gc", "ilp32d"),
+        ("riscv32gc-unknown-linux-musl", "rv32gc", "ilp32d"),
+        ("riscv64gc-unknown-linux-gnu", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-linux-musl", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-freebsd", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-netbsd", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-openbsd", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-redox", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-managarm-mlibc", "rv64gc", "lp64d"),
+        // The name decides, not the OS.
+        ("riscv64imac-unknown-linux-musl", "rv64imac", "lp64"),
+        ("riscv32imac-unknown-linux-musl", "rv32imac", "ilp32"),
+        // These names don't list their extensions.
+        ("riscv64a23-unknown-linux-gnu", "rv64gc", "lp64d"),
+        ("riscv64-oe-linux-gnu", "rv64gc", "lp64d"),
+        ("riscv64-unknown-freebsd", "rv64gc", "lp64d"),
+        ("riscv64-wrs-vxworks", "rv64gc", "lp64d"),
+        ("riscv32-wrs-vxworks", "rv32gc", "ilp32d"),
+    ] {
+        let tool = test.gcc().target(target).try_get_compiler().unwrap();
+        let flags: Vec<_> = tool
+            .args()
+            .iter()
+            .filter_map(|arg| arg.to_str())
+            .filter(|arg| arg.starts_with("-march=") || arg.starts_with("-mabi="))
+            .collect();
+        assert_eq!(
+            flags,
+            [format!("-march={march}"), format!("-mabi={mabi}")],
+            "{target}"
+        );
+    }
+}
+
+/// The name of a custom target may say nothing about its extensions, so leave
+/// them to the compiler and the user.
+#[test]
+fn gnu_riscv_custom_bare_metal_target() {
+    let test = Test::gnu();
+    for (target, arch, expected) in [
+        ("riscv-kernel", "riscv32", &["-march=rv32imac"][..]),
+        (
+            "riscv32-kernel",
+            "riscv32",
+            &["-mabi=ilp32", "-march=rv32imac"],
+        ),
+        (
+            "riscv64-kernel",
+            "riscv64",
+            &["-mabi=lp64", "-march=rv64imac"],
+        ),
+    ] {
+        let march = *expected.last().unwrap();
+        let tool = cargo_build(&test)
+            .set_envs_snapshot([
+                ("TARGET", target),
+                ("HOST", "x86_64-unknown-linux-gnu"),
+                ("OPT_LEVEL", "2"),
+                ("DEBUG", "false"),
+                ("CFLAGS", march),
+                ("CARGO_CFG_TARGET_ARCH", arch),
+                ("CARGO_CFG_TARGET_VENDOR", "unknown"),
+                ("CARGO_CFG_TARGET_OS", "none"),
+                ("CARGO_CFG_TARGET_ENV", ""),
+            ])
+            .try_get_compiler()
+            .unwrap();
+        let flags: Vec<_> = tool
+            .args()
+            .iter()
+            .filter_map(|arg| arg.to_str())
+            .filter(|arg| arg.starts_with("-march=") || arg.starts_with("-mabi="))
+            .collect();
+        assert_eq!(flags, expected, "{target}");
+    }
+}
+
+/// rustc uses the medium code model for these, as their code is often linked
+/// at 0x80000000.
+#[test]
+fn riscv64_bare_metal_code_model() {
+    for (new_test, compiler) in [(Test::gnu as fn() -> Test, "gcc"), (Test::clang, "clang")] {
+        let test = new_test();
+        for (target, medany) in [
+            ("riscv64gc-unknown-none-elf", true),
+            ("riscv64im-unknown-none-elf", true),
+            ("riscv64imac-unknown-nuttx-elf", true),
+            ("riscv32imac-unknown-none-elf", false),
+            ("riscv64gc-unknown-linux-gnu", false),
+        ] {
+            let tool = test
+                .gcc()
+                .target(target)
+                .host("x86_64-unknown-linux-gnu")
+                .compiler(test.td.path().join(compiler))
+                // Comes later, so it takes precedence.
+                .flag("-mcmodel=custom")
+                .try_get_compiler()
+                .unwrap();
+            let models: Vec<_> = tool
+                .args()
+                .iter()
+                .filter_map(|arg| arg.to_str()?.strip_prefix("-mcmodel="))
+                .collect();
+            let expected: &[_] = if medany {
+                &["medany", "custom"]
+            } else {
+                &["custom"]
+            };
+            assert_eq!(models, expected, "{target} with {compiler}");
+        }
     }
 }
 
