@@ -5102,14 +5102,16 @@ fn riscv_bare_metal_float_abi() {
 #[test]
 fn gnu_riscv_without_extensions_in_name() {
     let test = Test::gnu();
-    for (target, expected) in [
+    for (target, march, mabi) in [
         (
             "riscv64a23-unknown-linux-gnu",
-            &["-march=rv64gc", "-mabi=lp64d"][..],
+            "-march=rv64gc",
+            "-mabi=lp64d",
         ),
-        ("riscv64-oe-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
-        // GCC rejects `-march=rv64`.
-        ("riscv64-wrs-vxworks", &[]),
+        ("riscv64-oe-linux-gnu", "-march=rv64gc", "-mabi=lp64d"),
+        ("riscv64-unknown-freebsd", "-march=rv64gc", "-mabi=lp64d"),
+        ("riscv64-wrs-vxworks", "-march=rv64gc", "-mabi=lp64d"),
+        ("riscv32-wrs-vxworks", "-march=rv32gc", "-mabi=ilp32d"),
     ] {
         let tool = test.gcc().target(target).try_get_compiler().unwrap();
         let flags: Vec<_> = tool
@@ -5118,7 +5120,7 @@ fn gnu_riscv_without_extensions_in_name() {
             .filter_map(|arg| arg.to_str())
             .filter(|arg| arg.starts_with("-march=") || arg.starts_with("-mabi="))
             .collect();
-        assert_eq!(flags, expected, "{target}");
+        assert_eq!(flags, [march, mabi], "{target}");
     }
 }
 

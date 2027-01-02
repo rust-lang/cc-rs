@@ -3938,12 +3938,17 @@ impl Build {
                     }
                 }
 
-                // Not every Linux target has its extensions in its name.
-                if target.arch == "riscv32" && target.os == "linux" {
-                    cmd.push_args(&["-march=rv32gc", "-mabi=ilp32d"]);
-                } else if target.arch == "riscv64" && target.os == "linux" {
-                    cmd.push_args(&["-march=rv64gc", "-mabi=lp64d"]);
-                } else if let Some((march, mabi)) = riscv_march_and_mabi(target.full_arch) {
+                if target.arch == "riscv32" || target.arch == "riscv64" {
+                    // rustc's targets that don't list their extensions, such as
+                    // `riscv64-linux-android`, have at least `gc`.
+                    let (march, mabi) =
+                        riscv_march_and_mabi(target.full_arch).unwrap_or_else(|| {
+                            if target.arch == "riscv32" {
+                                ("rv32gc".into(), "ilp32d")
+                            } else {
+                                ("rv64gc".into(), "lp64d")
+                            }
+                        });
                     cmd.args.push(format!("-march={march}").into());
                     cmd.args.push(format!("-mabi={mabi}").into());
                 }
