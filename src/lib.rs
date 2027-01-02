@@ -3938,7 +3938,11 @@ impl Build {
                     }
                 }
 
-                if target.arch == "riscv32" || target.arch == "riscv64" {
+                // The name of a custom target, such as `riscv-kernel`, may say nothing
+                // about its extensions, so leave those to the compiler.
+                if matches!(target.arch, "riscv32" | "riscv64")
+                    && target.full_arch.starts_with(target.arch)
+                {
                     // rustc's targets that don't list their extensions, such as
                     // `riscv64-linux-android`, have at least `gc`.
                     let (march, mabi) =

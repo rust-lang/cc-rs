@@ -5124,6 +5124,32 @@ fn gnu_riscv_without_extensions_in_name() {
     }
 }
 
+/// The name of a custom target may say nothing about its extensions.
+#[test]
+fn gnu_riscv_custom_target_name() {
+    let test = Test::gnu();
+    let tool = cargo_build(&test)
+        .set_envs_snapshot([
+            ("TARGET", "riscv-kernel"),
+            ("HOST", "x86_64-unknown-linux-gnu"),
+            ("OPT_LEVEL", "2"),
+            ("DEBUG", "false"),
+            ("CARGO_CFG_TARGET_ARCH", "riscv32"),
+            ("CARGO_CFG_TARGET_VENDOR", "unknown"),
+            ("CARGO_CFG_TARGET_OS", "none"),
+            ("CARGO_CFG_TARGET_ENV", ""),
+        ])
+        .try_get_compiler()
+        .unwrap();
+    for arg in tool.args() {
+        let arg = arg.to_str().unwrap();
+        assert!(
+            !arg.starts_with("-march=") && !arg.starts_with("-mabi="),
+            "{arg}"
+        );
+    }
+}
+
 /// rustc uses the medium code model for these, as their code is often linked
 /// at 0x80000000.
 #[test]
