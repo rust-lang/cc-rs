@@ -2116,9 +2116,9 @@ fn compile_intermediates() {
 }
 
 /// Clang doesn't know the extensions and the ABI of a RISC-V target without an
-/// OS in its triple, so cc passes the ones rustc uses.
+/// OS it knows in its triple, so cc passes the ones rustc uses.
 #[test]
-fn clang_riscv_bare_metal_march_and_mabi() {
+fn clang_riscv_march_and_mabi() {
     for (target, march, mabi) in [
         ("riscv32e-unknown-none-elf", "rv32e", "ilp32e"),
         ("riscv32emc-unknown-none-elf", "rv32emc", "ilp32e"),
@@ -2132,6 +2132,9 @@ fn clang_riscv_bare_metal_march_and_mabi() {
         ("riscv64imac-unknown-none-elf", "rv64imac", "lp64"),
         ("riscv64gc-unknown-none-elf", "rv64gc", "lp64d"),
         ("riscv64gc-unknown-nuttx-elf", "rv64gc", "lp64d"),
+        // Clang doesn't know the defaults of these OSes.
+        ("riscv64gc-unknown-redox", "rv64gc", "lp64d"),
+        ("riscv64gc-unknown-managarm-mlibc", "rv64gc", "lp64d"),
         // Not a target of rustc, so cc makes up the triple.
         ("riscv32imc_zba-vendor-none-elf", "rv32imc_zba", "ilp32"),
     ] {

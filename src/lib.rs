@@ -3778,11 +3778,13 @@ impl Build {
                         target.llvm_target(self.get_raw_target()?, version.as_deref());
                     cmd.push_cc_arg(format!("--target={clang_target}").into());
 
-                    // Without an OS in the triple, Clang doesn't know which
-                    // extensions the target has, and compiles for `imac` with
-                    // the soft-float ABI. With one, it takes the OS's defaults,
-                    // which fit rustc's targets.
-                    if !clang_target.contains('-') || target.os == "none" {
+                    // Without an OS it knows in the triple, Clang doesn't know
+                    // which extensions the target has, and compiles for `imac`
+                    // with the soft-float ABI. Otherwise it takes the OS's
+                    // defaults, which fit rustc's targets.
+                    if !clang_target.contains('-')
+                        || matches!(target.os, "none" | "redox" | "managarm")
+                    {
                         if let Some((march, mabi)) = riscv_march_and_mabi(target.full_arch) {
                             cmd.push_cc_arg(format!("-march={march}").into());
                             cmd.push_cc_arg(format!("-mabi={mabi}").into());
