@@ -5136,29 +5136,46 @@ fn gnu_riscv_march_and_mabi() {
     }
 }
 
-/// The name of a custom target may say nothing about its extensions.
+/// The name of a custom target may say nothing about its extensions, so leave
+/// them to the compiler and the user.
 #[test]
-fn gnu_riscv_custom_target_name() {
+fn gnu_riscv_custom_bare_metal_target() {
     let test = Test::gnu();
-    let tool = cargo_build(&test)
-        .set_envs_snapshot([
-            ("TARGET", "riscv-kernel"),
-            ("HOST", "x86_64-unknown-linux-gnu"),
-            ("OPT_LEVEL", "2"),
-            ("DEBUG", "false"),
-            ("CARGO_CFG_TARGET_ARCH", "riscv32"),
-            ("CARGO_CFG_TARGET_VENDOR", "unknown"),
-            ("CARGO_CFG_TARGET_OS", "none"),
-            ("CARGO_CFG_TARGET_ENV", ""),
-        ])
-        .try_get_compiler()
-        .unwrap();
-    for arg in tool.args() {
-        let arg = arg.to_str().unwrap();
-        assert!(
-            !arg.starts_with("-march=") && !arg.starts_with("-mabi="),
-            "{arg}"
-        );
+    for (target, arch, expected) in [
+        ("riscv-kernel", "riscv32", &["-march=rv32imac"][..]),
+        (
+            "riscv32-kernel",
+            "riscv32",
+            &["-mabi=ilp32", "-march=rv32imac"],
+        ),
+        (
+            "riscv64-kernel",
+            "riscv64",
+            &["-mabi=lp64", "-march=rv64imac"],
+        ),
+    ] {
+        let march = *expected.last().unwrap();
+        let tool = cargo_build(&test)
+            .set_envs_snapshot([
+                ("TARGET", target),
+                ("HOST", "x86_64-unknown-linux-gnu"),
+                ("OPT_LEVEL", "2"),
+                ("DEBUG", "false"),
+                ("CFLAGS", march),
+                ("CARGO_CFG_TARGET_ARCH", arch),
+                ("CARGO_CFG_TARGET_VENDOR", "unknown"),
+                ("CARGO_CFG_TARGET_OS", "none"),
+                ("CARGO_CFG_TARGET_ENV", ""),
+            ])
+            .try_get_compiler()
+            .unwrap();
+        let flags: Vec<_> = tool
+            .args()
+            .iter()
+            .filter_map(|arg| arg.to_str())
+            .filter(|arg| arg.starts_with("-march=") || arg.starts_with("-mabi="))
+            .collect();
+        assert_eq!(flags, expected, "{target}");
     }
 }
 

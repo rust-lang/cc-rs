@@ -3943,17 +3943,27 @@ impl Build {
                 if matches!(target.arch, "riscv32" | "riscv64")
                     && target.full_arch.starts_with(target.arch)
                 {
-                    // rustc's targets that don't list their extensions, such as
-                    // `riscv64-linux-android`, have at least `gc`.
-                    let (march, mabi) =
-                        riscv_march_and_mabi(target.full_arch).unwrap_or_else(|| {
-                            if target.arch == "riscv32" {
-                                ("rv32gc".into(), "ilp32d")
+                    let (march, mabi) = match riscv_march_and_mabi(target.full_arch) {
+                        Some((march, mabi)) => (Some(march), mabi),
+                        // A custom bare-metal target, such as `riscv64-kernel`, may
+                        // have no FPU. Pass the ABI, as GCC may default to a
+                        // hard-float one, which fails with `-march=rv64imac`.
+                        None if matches!(target.os, "none" | "nuttx") => {
+                            let soft_float = if target.arch == "riscv32" {
+                                "ilp32"
                             } else {
-                                ("rv64gc".into(), "lp64d")
-                            }
-                        });
-                    cmd.args.push(format!("-march={march}").into());
+                                "lp64"
+                            };
+                            (None, soft_float)
+                        }
+                        // rustc's targets that don't list their extensions, such as
+                        // `riscv64-linux-android`, have at least `gc`.
+                        None if target.arch == "riscv32" => (Some("rv32gc".into()), "ilp32d"),
+                        None => (Some("rv64gc".into()), "lp64d"),
+                    };
+                    if let Some(march) = march {
+                        cmd.args.push(format!("-march={march}").into());
+                    }
                     cmd.args.push(format!("-mabi={mabi}").into());
                 }
             }
