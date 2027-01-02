@@ -1707,7 +1707,7 @@ fn msvc_armasm_uses_o_output_flag() {
         );
         assert!(
             !cmd.args.iter().any(|arg| arg.starts_with("-Fo")),
-            "armasm does not accept -Fo: {:?}",
+            "armasm should use -o: {:?}",
             cmd.args
         );
     }
