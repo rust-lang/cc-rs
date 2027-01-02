@@ -5076,7 +5076,7 @@ fn riscv64_bsd_float_abi() {
 }
 
 #[test]
-fn riscv32_bare_metal_float_abi() {
+fn riscv_bare_metal_float_abi() {
     let test = Test::gnu();
     for (target, abi) in [
         ("riscv32imac-unknown-none-elf", "-mabi=ilp32"),
@@ -5084,6 +5084,11 @@ fn riscv32_bare_metal_float_abi() {
         ("riscv32imafc-unknown-none-elf", "-mabi=ilp32f"),
         ("riscv32imafc-unknown-nuttx-elf", "-mabi=ilp32f"),
         ("riscv32imfc-unknown-none-elf", "-mabi=ilp32f"),
+        ("riscv64imac-unknown-none-elf", "-mabi=lp64"),
+        ("riscv64imac-unknown-nuttx-elf", "-mabi=lp64"),
+        ("riscv64gc-unknown-hermit", "-mabi=lp64d"),
+        ("riscv64gc-unknown-none-elf", "-mabi=lp64d"),
+        ("riscv64gc-unknown-nuttx-elf", "-mabi=lp64d"),
     ] {
         let tool = test.gcc().target(target).try_get_compiler().unwrap();
         assert!(tool.args().iter().any(|a| a == abi), "{target}");
