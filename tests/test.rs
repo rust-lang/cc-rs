@@ -2209,6 +2209,171 @@ fn llvm_mingw_wrapper_name_ignores_case() {
     );
 }
 
+/// `Build::compiler` gives the same command as `CC` with the same path.
+#[test]
+fn explicit_compiler_works_like_cc_env() {
+    let linux = "x86_64-unknown-linux-gnu";
+    let host = if cfg!(windows) {
+        "x86_64-pc-windows-msvc"
+    } else {
+        linux
+    };
+    for (name, target) in [
+        ("cc", linux),
+        ("clang", linux),
+        ("clang", "x86_64-pc-windows-gnu"),
+        // An llvm-mingw wrapper, which passes `--target` itself.
+        ("x86_64-w64-mingw32-clang", "x86_64-pc-windows-gnu"),
+        // Android NDK wrappers, which cc replaces with `clang.exe` on Windows.
+        ("aarch64-linux-android21-clang", "aarch64-linux-android"),
+        ("i686-linux-android21-clang", "i686-linux-android"),
+        // cc runs clang-cl in the environment of the `cl.exe` it finds.
+        ("cl", "x86_64-pc-windows-msvc"),
+        ("clang-cl", "x86_64-pc-windows-msvc"),
+        ("cc", "x86_64-pc-windows-msvc"),
+        ("clang", "aarch64-unknown-linux-pauthtest"),
+    ] {
+        for wrapper in [None, Some("sccache")] {
+            let mut test = Test::new();
+            test.shim(name);
+            test.env.set("PAUTHTEST_SYSROOT", "sysroot");
+            test.env.set("PAUTHTEST_RESOURCE_DIR", "resource-dir");
+            if let Some(wrapper) = wrapper {
+                test.env.set("RUSTC_WRAPPER", wrapper);
+            }
+            let path = test.td.path().join(name);
+            let build = |test: &Test| {
+                let mut build = test.gcc();
+                build.target(target).host(host).cargo_warnings(false);
+                build
+            };
+            let explicit = build(&test).compiler(&path).get_compiler();
+            test.env.set("CC", &path);
+            let from_env = build(&test).get_compiler();
+
+            let case = format!("{name} for {target} with {wrapper:?}");
+            // On Windows, cc adds the extension to a path from `CC` if the file
+            // has one.
+            assert_eq!(
+                explicit.path().with_extension(""),
+                from_env.path().with_extension(""),
+                "{case}"
+            );
+            assert_eq!(explicit.args(), from_env.args(), "{case}");
+            assert_eq!(explicit.is_like_gnu(), from_env.is_like_gnu(), "{case}");
+            assert_eq!(explicit.is_like_clang(), from_env.is_like_clang(), "{case}");
+            assert_eq!(explicit.is_like_msvc(), from_env.is_like_msvc(), "{case}");
+            assert_eq!(explicit.env(), from_env.env(), "{case}");
+            let explicit = explicit.to_command();
+            assert_eq!(
+                explicit.get_program() == "sccache",
+                wrapper.is_some(),
+                "{case}"
+            );
+            assert_eq!(
+                explicit.get_args().count(),
+                from_env.to_command().get_args().count(),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A clang-cl set with `Build::compiler` gets the environment of the `cl.exe`
+/// that cc finds, so it works outside a developer prompt.
+#[cfg(windows)]
+#[cfg(not(disable_clang_cl_tests))]
+#[test]
+fn explicit_clang_cl_gets_msvc_env() {
+    if env::var_os("VCINSTALLDIR").is_some() {
+        // Visual Studio's environment is set already.
+        return;
+    }
+    let test = Test::msvc_autodetect();
+    let compiler = test
+        .gcc()
+        .compiler(test.td.path().join("clang-cl.exe"))
+        .get_compiler();
+    assert!(compiler.is_like_clang_cl());
+    for var in ["INCLUDE", "LIB", "PATH"] {
+        assert!(compiler.env().iter().any(|(key, _)| key == var), "{var}");
+    }
+}
+
+/// The `pauthtest` target needs Clang, also from `Build::compiler`.
+#[test]
+fn explicit_compiler_for_pauthtest_must_be_clang() {
+    let mut test = Test::gnu();
+    test.env.set("PAUTHTEST_SYSROOT", "sysroot");
+    test.env.set("PAUTHTEST_RESOURCE_DIR", "resource-dir");
+    let err = test
+        .gcc()
+        .target("aarch64-unknown-linux-pauthtest")
+        .host("x86_64-unknown-linux-gnu")
+        .compiler(test.td.path().join("cc"))
+        .try_get_compiler()
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("requires a Clang-based toolchain"),
+        "{err}"
+    );
+}
+
+/// On a CUDA build `Build::compiler` sets nvcc, not its host compiler. It runs
+/// through the compiler cache too.
+#[test]
+fn explicit_nvcc_is_not_a_host_compiler() {
+    let mut test = Test::gnu();
+    test.shim("nvcc");
+    test.env.set("RUSTC_WRAPPER", "sccache");
+    let nvcc = test.td.path().join("nvcc");
+    let compiler = test
+        .gcc()
+        .target("x86_64-unknown-linux-gnu")
+        .host("x86_64-unknown-linux-gnu")
+        .cuda(true)
+        .compiler(&nvcc)
+        .get_compiler();
+    assert_eq!(compiler.path(), nvcc);
+    assert!(
+        !compiler
+            .args()
+            .iter()
+            .any(|arg| arg.to_str().unwrap().starts_with("-ccbin")),
+        "{:?}",
+        compiler.args()
+    );
+    assert_eq!(compiler.to_command().get_program(), "sccache");
+}
+
+/// A flag check runs an llvm-mingw wrapper without `--target`, which the
+/// wrapper fails on, and without the compiler cache.
+#[cfg(not(windows))]
+#[test]
+fn llvm_mingw_wrapper_flag_check() {
+    for explicit in [true, false] {
+        let name = "x86_64-w64-mingw32-clang";
+        let mut test = Test::new();
+        test.shim(name);
+        test.env.set("RUSTC_WRAPPER", "sccache");
+        let path = test.td.path().join(name);
+        if !explicit {
+            test.env.set("CC", &path);
+        }
+        test.collect_flag_supported_probes();
+        let mut build = test.gcc();
+        build
+            .target("x86_64-pc-windows-gnu")
+            .host("x86_64-unknown-linux-gnu")
+            .env("CC_SHIM_FAIL_IF_ARG", "--target=x86_64-pc-windows-gnu");
+        if explicit {
+            build.compiler(&path);
+        }
+        assert!(build.is_flag_supported("-Wchecked").unwrap());
+        test.get_flag_supported_probes(0).must_run(name);
+    }
+}
+
 #[test]
 fn compiler_family_from_name_ignores_case() {
     // The shim can't preprocess, so cc falls back to the compiler's name.

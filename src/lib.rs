@@ -163,9 +163,9 @@
 //!   [buildcache](https://gitlab.com/bits-n-bites/buildcache),
 //!   [cachepot](https://github.com/paritytech/cachepot), or
 //!   [kache](https://github.com/kunobi-ninja/kache). Other wrappers are
-//!   ignored, since they usually only work with rustc. The wrapper isn't used
-//!   for a compiler set with [`Build::compiler`], or for the default `emcc` on
-//!   Emscripten targets.
+//!   ignored, since they usually only work with rustc. A compiler set with
+//!   [`Build::compiler`] gets the wrapper too, but the default `emcc` on
+//!   Emscripten targets doesn't.
 //! * `SDKROOT` - the Apple SDK path that `cc` passes with `-isysroot`, instead
 //!   of the one from `xcrun`, on Apple targets other than macOS and on macOS
 //!   with a compiler from an Xcode toolchain (`.xctoolchain`). It is ignored if
@@ -733,6 +733,9 @@ pub struct Build {
     inherit_trim_paths: bool,
     reproducible_codeview: Option<bool>,
     prefer_clang_cl_over_msvc: bool,
+    /// Whether this `Build` only checks a flag for another one, which has
+    /// found `compiler` already.
+    is_flag_check: bool,
 }
 
 /// Represents the types of errors that may occur while using cc-rs.
@@ -883,6 +886,7 @@ impl Build {
             inherit_trim_paths: true,
             reproducible_codeview: None,
             prefer_clang_cl_over_msvc: false,
+            is_flag_check: false,
         }
     }
 
@@ -1806,6 +1810,14 @@ impl Build {
     /// This option is automatically determined from the target platform or a
     /// number of environment variables, so it's not required to call this
     /// function.
+    ///
+    /// The compiler is used the same way as one from the `CC` or `CXX`
+    /// environment variable: for example, it runs through a compiler cache
+    /// from `RUSTC_WRAPPER`, such as `sccache`. Unlike `CC`, the whole value is
+    /// the path, so it can't hold a wrapper or arguments.
+    ///
+    /// On a CUDA build (see [`Build::cuda`]), this sets the path of `nvcc`,
+    /// while `CXX` sets its host compiler.
     pub fn compiler<P: AsRef<Path>>(&mut self, compiler: P) -> &mut Build {
         self.compiler = Some(compiler.as_ref().into());
         self
@@ -2488,6 +2500,7 @@ impl Build {
             cfg.flag("-Xcompiler");
         } else {
             cfg.compiler(tool.path());
+            cfg.is_flag_check = true;
         }
         cfg.flag(FLAG_PLACEHOLDER)
             .cargo_metadata(self.cargo_output.metadata)
@@ -4896,21 +4909,8 @@ impl Build {
             )
     }
 
-    fn get_base_compiler(&self) -> Result<Tool, Error> {
-        let out_dir = self.get_out_dir().ok();
-
-        if let Some(c) = &self.compiler {
-            return Ok(Tool::new(
-                (**c).to_owned(),
-                &self.env,
-                &self.build_cache.cached_compiler_family,
-                &self.cargo_output,
-                out_dir,
-            ));
-        }
-        let target = self.get_target()?;
-        let raw_target = self.get_raw_target()?;
-
+    /// The name of the compiler to look for in Visual Studio on MSVC targets.
+    fn msvc_compiler_name(&self, target: &TargetInfo<'_>) -> &'static str {
         // The environment variable takes precedence over the builder option,
         // unless it is empty. Only MSVC targets look for `cl.exe`, so only
         // they read it.
@@ -4919,11 +4919,23 @@ impl Build {
                 .get_env("CC_PREFER_CLANG_CL_OVER_MSVC")
                 .filter(|v| !v.is_empty())
                 .map_or(self.prefer_clang_cl_over_msvc, |v| env_value_is_true(v));
-        let msvc = if prefer_clang_cl {
+        if prefer_clang_cl {
             "clang-cl.exe"
         } else {
             "cl.exe"
-        };
+        }
+    }
+
+    /// Finds the compiler when [`Build::compiler`] isn't set: the one from `CC`
+    /// or `CXX`, or else the default for the target. On MSVC targets, also
+    /// returns the compiler found in Visual Studio, if any.
+    fn find_base_compiler(
+        &self,
+        target: &TargetInfo<'_>,
+        raw_target: &str,
+    ) -> Result<(Tool, Option<Tool>), Error> {
+        let out_dir = self.get_out_dir().ok();
+        let msvc = self.msvc_compiler_name(target);
 
         let (env, gnu, traditional, clang) = if self.cpp {
             ("CXX", "g++", "c++", "clang++")
@@ -4946,7 +4958,7 @@ impl Build {
             fallback
         };
 
-        let cl_exe = self.find_msvc_tools_find_tool(&target, msvc);
+        let cl_exe = self.find_msvc_tools_find_tool(target, msvc);
 
         let tool_opt: Option<Tool> = self
             .env_tool(env)
@@ -5067,7 +5079,7 @@ impl Build {
             }
         };
 
-        let mut tool = if self.cuda {
+        let tool = if self.cuda {
             assert!(
                 tool.args.is_empty(),
                 "CUDA compilation currently assumes empty pre-existing args"
@@ -5090,6 +5102,38 @@ impl Build {
             nvcc_tool
         } else {
             tool
+        };
+
+        Ok((tool, cl_exe))
+    }
+
+    fn get_base_compiler(&self) -> Result<Tool, Error> {
+        let target = self.get_target()?;
+        let raw_target = self.get_raw_target()?;
+
+        let (mut tool, cl_exe) = match &self.compiler {
+            // On a CUDA build this is nvcc itself, not its host compiler as it
+            // is with `CXX`.
+            Some(compiler) => {
+                let mut tool = Tool::new(
+                    (**compiler).to_owned(),
+                    &self.env,
+                    &self.build_cache.cached_compiler_family,
+                    &self.cargo_output,
+                    self.get_out_dir().ok(),
+                );
+                self.apply_rustc_wrapper_fallback(&mut tool);
+                // Only clang-cl needs `cl.exe`, for its environment below, so
+                // don't search Visual Studio for other compilers. A flag check
+                // compiles a file without headers, so it doesn't need it.
+                let cl_exe = if tool.is_like_clang_cl() && !self.is_flag_check {
+                    self.find_msvc_tools_find_tool(&target, self.msvc_compiler_name(&target))
+                } else {
+                    None
+                };
+                (tool, cl_exe)
+            }
+            None => self.find_base_compiler(&target, raw_target)?,
         };
 
         // New "standalone" C/C++ cross-compiler executables from recent Android NDK
@@ -5170,7 +5214,13 @@ impl Build {
             }
         }
 
-        if target.env == "msvc" && tool.family == ToolFamily::Gnu {
+        // The build that a flag check is for has printed this already, and
+        // nvcc set with `Build::compiler` isn't the host compiler.
+        if target.env == "msvc"
+            && tool.family == ToolFamily::Gnu
+            && !self.is_flag_check
+            && !(self.cuda && self.compiler.is_some())
+        {
             self.cargo_output
                 .print_warning(&"GNU compiler is not supported for this target");
         }
