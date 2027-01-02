@@ -6319,6 +6319,45 @@ fn emit_link_directives_checks_its_arguments() {
     cc::try_emit_link_directives(&build, "out/libfoo.a").unwrap();
 }
 
+#[test]
+fn cpp_sysroot_search_paths_with_spaces() {
+    if env::var_os("__CC_TEST_CPP_SYSROOT").is_some() {
+        for target in [
+            "wasm32-wasip1",
+            "wasm32-wali-linux-musl",
+            "aarch64-unknown-linux-pauthtest",
+        ] {
+            let mut build = cc::Build::new();
+            build.target(target).cpp(true);
+            cc::try_emit_link_directives(&build, "out/libfoo.a").unwrap();
+        }
+        return;
+    }
+
+    let output = GlobalEnv::output(
+        Command::new(env::current_exe().unwrap())
+            .env("__CC_TEST_CPP_SYSROOT", "1")
+            .env("WASI_SYSROOT", "wasi sdk")
+            .env("WASM_MUSL_SYSROOT", "musl sdk")
+            .env("PAUTHTEST_SYSROOT", "pauth sdk")
+            .args([
+                "--exact",
+                "cpp_sysroot_search_paths_with_spaces",
+                "--nocapture",
+            ]),
+    );
+    assert!(output.status.success(), "subprocess failed: {output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for path in [
+        "wasi sdk/lib/wasm32-wasip1",
+        "musl sdk/lib",
+        "pauth sdk/lib",
+    ] {
+        let expected = format!("cargo:rustc-link-search={path}");
+        assert!(stdout.lines().any(|line| line == expected), "{stdout}");
+    }
+}
+
 /// `compile_intermediates`, `create_archive` and `emit_link_directives` run
 /// the same archiver commands and emit the same link lines as `compile`.
 ///

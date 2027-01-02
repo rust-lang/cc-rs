@@ -2726,31 +2726,38 @@ impl Build {
                         .print_metadata(&format_args!("cargo:rustc-link-lib={link_lib}"));
                 }
             }
-            // Link c++ lib from WASI sysroot
+            // Cargo splits rustc-flags on whitespace. Emit sysroot paths separately
+            // so that an SDK installed in a directory with spaces still works.
             if target.arch == "wasm32" {
                 if target.os == "wasi" {
                     if let Ok(wasi_sysroot) = self.wasi_sysroot() {
                         self.cargo_output.print_metadata(&format_args!(
-                            "cargo:rustc-flags=-L {}/lib/{} -lstatic=c++ -lstatic=c++abi",
+                            "cargo:rustc-link-search={}/lib/{}",
                             Path::new(&wasi_sysroot).display(),
                             self.get_raw_target()?
                         ));
+                        self.cargo_output
+                            .print_metadata(&"cargo:rustc-flags=-lstatic=c++ -lstatic=c++abi");
                     }
                 } else if target.os == "linux" {
                     let musl_sysroot = self.wasm_musl_sysroot()?;
                     self.cargo_output.print_metadata(&format_args!(
-                        "cargo:rustc-flags=-L {}/lib -lstatic=c++ -lstatic=c++abi",
+                        "cargo:rustc-link-search={}/lib",
                         Path::new(&musl_sysroot).display(),
                     ));
+                    self.cargo_output
+                        .print_metadata(&"cargo:rustc-flags=-lstatic=c++ -lstatic=c++abi");
                 }
             }
             // Pauthtest needs LLVM's libc++, libc++abi provided by the sysroot.
             if target.abi == "pauthtest" {
                 let pauthtest_sysroot = self.pauthtest_sysroot()?;
                 self.cargo_output.print_metadata(&format_args!(
-                    "cargo:rustc-flags=-L {}/lib -lc++ -lc++abi",
+                    "cargo:rustc-link-search={}/lib",
                     Path::new(&pauthtest_sysroot).display(),
                 ));
+                self.cargo_output
+                    .print_metadata(&"cargo:rustc-flags=-lc++ -lc++abi");
             }
         }
 
