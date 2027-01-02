@@ -1675,6 +1675,82 @@ fn msvc_masm_llvm_ml_user_bitness_wins() {
         .must_have_in_order("-m64", "-m32");
 }
 
+#[test]
+fn msvc_armasm_uses_o_output_flag() {
+    for (target, asm) in [
+        ("aarch64-pc-windows-msvc", "armasm64"),
+        ("arm64ec-pc-windows-msvc", "armasm64"),
+        ("thumbv7a-pc-windows-msvc", "armasm"),
+    ] {
+        let mut test = Test::msvc();
+        test.shim(asm);
+        test.env.set("CC_MASM_ASM", asm);
+        test.gcc()
+            .target(target)
+            .host(target)
+            .file("foo.asm")
+            .compile("foo");
+
+        let cmd = test.cmd_for_source("foo.asm");
+        cmd.must_run(asm).must_have("-o").must_not_have("-c");
+        let out_idx = cmd
+            .args
+            .iter()
+            .position(|arg| arg == "-o")
+            .expect("missing -o flag");
+        assert!(
+            cmd.args
+                .get(out_idx + 1)
+                .map_or(false, |arg| arg.ends_with("foo.o")),
+            "expected object output path after -o: {:?}",
+            cmd.args
+        );
+        assert!(
+            !cmd.args.iter().any(|arg| arg.starts_with("-Fo")),
+            "armasm should use -o: {:?}",
+            cmd.args
+        );
+    }
+
+    // x86_64 MASM still uses `-Fo` even when the C compiler is clang.
+    {
+        let mut test = Test::msvc();
+        test.shim("clang").shim("ml64");
+        test.env.set("CC_MASM_ASM", "ml64");
+        test.gcc().compiler("clang").file("foo.asm").compile("foo");
+        let ml_cmd = test.cmd_for_source("foo.asm");
+        ml_cmd.must_run("ml64").must_have("-c").must_not_have("-o");
+        assert!(
+            ml_cmd
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("-Fo") && arg.ends_with("foo.o")),
+            "ml64 should use -Fo: {:?}",
+            ml_cmd.args
+        );
+    }
+
+    // Compiling C on ARM MSVC still uses `-Fo`.
+    {
+        let test = Test::msvc();
+        test.gcc()
+            .target("aarch64-pc-windows-msvc")
+            .host("aarch64-pc-windows-msvc")
+            .file("foo.c")
+            .compile("foo");
+        let c_cmd = test.cmd_for_source("foo.c");
+        c_cmd.must_have("-c").must_not_have("-o");
+        assert!(
+            c_cmd
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("-Fo") && arg.ends_with("foo.o")),
+            "cl on ARM should use -Fo for C sources: {:?}",
+            c_cmd.args
+        );
+    }
+}
+
 // A Windows host with Visual Studio finds `ml64.exe` there, so the fallback to
 // llvm-ml can only be tested elsewhere. The shims here also have no `.exe`
 // suffix.
