@@ -3777,6 +3777,17 @@ impl Build {
                     let clang_target =
                         target.llvm_target(self.get_raw_target()?, version.as_deref());
                     cmd.push_cc_arg(format!("--target={clang_target}").into());
+
+                    // Without an OS in the triple, Clang doesn't know which
+                    // extensions the target has, and compiles for `imac` with
+                    // the soft-float ABI. With one, it takes the OS's defaults,
+                    // which fit rustc's targets.
+                    if !clang_target.contains('-') || target.os == "none" {
+                        if let Some((march, mabi)) = riscv_march_and_mabi(target.full_arch) {
+                            cmd.push_cc_arg(format!("-march={march}").into());
+                            cmd.push_cc_arg(format!("-mabi={mabi}").into());
+                        }
+                    }
                 }
             }
             ToolFamily::Msvc { clang_cl } => {
@@ -6881,6 +6892,37 @@ fn android_clang_compiler_uses_target_arg_internally(clang_path: &Path) -> bool 
     false
 }
 
+/// The `-march` of a RISC-V target, and the `-mabi` that rustc uses for it, from
+/// the architecture in its name, such as `riscv32imac`. `None` for other
+/// architectures, and if the name doesn't list the extensions.
+fn riscv_march_and_mabi(full_arch: &str) -> Option<(String, &'static str)> {
+    let arch = full_arch.strip_prefix("riscv")?;
+    let bits = arch.get(..2)?;
+    let extensions = &arch[2..];
+    if !extensions.starts_with(&['i', 'e', 'g'][..]) {
+        return None;
+    }
+    // Longer names, such as `zicsr`, come after the single letters.
+    let letters = extensions.split(&['_', 's', 'x', 'z'][..]).next()?;
+    // The order matters if a name has several of these letters: `e` has too few
+    // registers for the hard-float ABIs, and `d` includes `f`.
+    let (ilp32, lp64) = if letters.contains('e') {
+        ("ilp32e", "lp64e")
+    } else if letters.contains(&['d', 'g'][..]) {
+        ("ilp32d", "lp64d")
+    } else if letters.contains('f') {
+        ("ilp32f", "lp64f")
+    } else {
+        ("ilp32", "lp64")
+    };
+    let mabi = match bits {
+        "32" => ilp32,
+        "64" => lp64,
+        _ => return None,
+    };
+    Some((format!("rv{arch}"), mabi))
+}
+
 fn is_llvm_mingw_wrapper(clang_path: &Path) -> bool {
     if let Some(filename) = clang_path
         .file_name()
@@ -7188,6 +7230,33 @@ mod tests {
     fn gnu_prefixes_are_sorted() {
         // `prefix_for_target` searches them by bisection.
         assert!(Build::GNU_PREFIXES.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn riscv_march_and_mabi_from_arch() {
+        for (full_arch, march, mabi) in [
+            ("riscv32em", "rv32em", "ilp32e"),
+            ("riscv32imac", "rv32imac", "ilp32"),
+            ("riscv32imafc", "rv32imafc", "ilp32f"),
+            ("riscv32gc", "rv32gc", "ilp32d"),
+            ("riscv64e", "rv64e", "lp64e"),
+            ("riscv32ef", "rv32ef", "ilp32e"),
+            ("riscv64imac", "rv64imac", "lp64"),
+            ("riscv64imafc", "rv64imafc", "lp64f"),
+            ("riscv64imafdc", "rv64imafdc", "lp64d"),
+            // The letters in longer extension names don't count.
+            ("riscv32imc_zfinx_zdinx", "rv32imc_zfinx_zdinx", "ilp32"),
+            ("riscv32imczfinx", "rv32imczfinx", "ilp32"),
+        ] {
+            assert_eq!(
+                riscv_march_and_mabi(full_arch),
+                Some((march.to_string(), mabi)),
+                "{full_arch}"
+            );
+        }
+        for full_arch in ["riscv32", "riscv64", "riscv64a23", "riscv", "x86_64"] {
+            assert_eq!(riscv_march_and_mabi(full_arch), None, "{full_arch}");
+        }
     }
 
     #[test]
